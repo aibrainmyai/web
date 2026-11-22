@@ -11,7 +11,7 @@
     "typecheck": "turbo run typecheck",
     "emulators": "firebase --config firebase/firebase.json emulators:start --project demo-myai",
     "test:rules": "firebase --config firebase/firebase.json emulators:exec --only firestore,storage --project demo-myai \"node --test firebase/tests/*.test.mjs\"",
-    "seed:emulator": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 GCLOUD_PROJECT=demo-myai pnpm --filter @myai/functions seed"
+    "seed:emulator": "pnpm --filter @myai/functions seed --emulator"
   },
   "devDependencies": {
     "firebase-tools": "15.37.0",

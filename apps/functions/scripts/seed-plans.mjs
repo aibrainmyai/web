@@ -1,6 +1,6 @@
 // Seeds plans/free, plans/pro and system_settings/public (the web "Usage" page needs a plan document to show limits).
 //
-//   Emulator:   pnpm emulators   then   pnpm seed:emulator
+//   Emulator:   pnpm emulators   then   pnpm seed:emulator   (adds --emulator)
 //   Real project (uses your `gcloud auth application-default login` or a service account):
 //               GCLOUD_PROJECT=<project-id> pnpm --filter @myai/functions seed -- --confirm
 //
@@ -9,6 +9,13 @@
 // price is undecided (priceMyr stays null). Change them here before seeding a production project.
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
+
+// --emulator sets the emulator variables here instead of in the package.json script, because a
+// `VAR=value cmd` prefix only works in POSIX shells and pnpm runs scripts with cmd.exe on Windows.
+if (process.argv.includes("--emulator")) {
+  process.env.FIRESTORE_EMULATOR_HOST ??= "127.0.0.1:8080";
+  process.env.GCLOUD_PROJECT ??= "demo-myai";
+}
 
 const project = process.env.GCLOUD_PROJECT;
 if (!project) {
