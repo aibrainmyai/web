@@ -31,7 +31,7 @@ export default function SettingsPage() {
 
       <Card className="space-y-3">
         <h2 className="text-lg font-bold">Language</h2>
-        <p className="text-sm text-text-muted">MYai replies in this language unless you write in another one.</p>
+        <p className="text-sm text-text-muted">Jarvis replies in this language unless you write in another one.</p>
         <label htmlFor="language" className="sr-only">Language</label>
         <select
           id="language"
@@ -55,7 +55,7 @@ export default function SettingsPage() {
             onChange={(e) => save({ memoryEnabled: e.target.checked })}
           />
           <span>
-            <span className="block text-sm font-semibold">Let MYai remember facts about me</span>
+            <span className="block text-sm font-semibold">Let Jarvis remember facts about me</span>
             <span className="block text-sm text-text-muted">
               Off by default. You will be able to see and delete everything it remembers.
             </span>

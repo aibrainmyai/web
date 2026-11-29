@@ -2,7 +2,8 @@
 @import "../../../packages/design-tokens/tokens.css";
 
 @theme {
-  --font-sans: var(--font-nunito), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-hud: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
 html {
@@ -10,29 +11,64 @@ html {
 }
 
 body {
-  background: radial-gradient(1200px 600px at 70% -10%, #1a1150 0%, transparent 60%),
-    linear-gradient(180deg, var(--color-bg) 0%, var(--color-bg-deep) 100%);
-  background-attachment: fixed;
+  background: var(--color-bg);
   color: var(--color-text);
   min-height: 100dvh;
 }
 
 .text-brand-gradient {
-  background: linear-gradient(90deg, var(--color-primary) 0%, var(--color-secondary) 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--color-primary-soft);
 }
 
 .bg-brand-gradient {
-  background: linear-gradient(90deg, var(--color-primary) 0%, var(--color-secondary) 100%);
+  background: var(--color-primary);
 }
 
 .glow {
-  box-shadow: 0 0 0 1px var(--color-border), 0 0 40px -10px rgb(91 113 250 / 0.45);
+  box-shadow: 0 0 0 1px var(--color-border);
 }
 
 :focus-visible {
   outline: 2px solid var(--color-primary-soft);
   outline-offset: 2px;
+}
+
+.font-hud {
+  font-family: var(--font-hud);
+}
+
+@keyframes jarvis-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes jarvis-rotate-rev {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+.jarvis-ring {
+  animation: jarvis-rotate 22s linear infinite;
+}
+
+.jarvis-ring-rev {
+  animation: jarvis-rotate-rev 16s linear infinite;
+}
+
+.jarvis-scan {
+  background: linear-gradient(180deg, transparent 0%, rgb(13 127 114 / 0.03) 50%, transparent 100%);
+  background-size: 100% 40%;
+  animation: jarvis-scan-move 7s ease-in-out infinite;
+}
+
+@keyframes jarvis-scan-move {
+  0%,
+  100% {
+    background-position: 0 -40%;
+  }
+  50% {
+    background-position: 0 140%;
+  }
 }

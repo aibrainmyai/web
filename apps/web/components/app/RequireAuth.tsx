@@ -56,7 +56,7 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
 
   return (
     <div className="flex min-h-dvh items-center justify-center px-4">
-      <div className="w-full max-w-lg rounded-xl border border-border bg-surface/90 p-8 glow">
+      <div className="w-full max-w-lg rounded-xl border border-border bg-surface p-8">
         <div className="mb-6">
           <Wordmark />
         </div>

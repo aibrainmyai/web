@@ -3,40 +3,71 @@
 import { useState } from "react";
 import { Button } from "@/components/ui";
 
+type ComposerProps = {
+  ready?: boolean;
+  placeholder?: string;
+  disabledHint?: string;
+  onSend?: (text: string) => void;
+  listening?: boolean;
+  onMic?: () => void;
+  micEnabled?: boolean;
+};
+
 /**
- * Message box. Sending is disabled until the chatStream Cloud Function exists (phase 5):
- * no reply engine is faked here (decision 10, "no mock data in production").
+ * Message box. Cloud sending stays off until chatStream exists (phase 5).
+ * Local Jarvis briefings pass onSend from the new-chat screen.
  */
-export function Composer() {
+export function Composer({
+  ready = false,
+  placeholder = "Address Jarvis…",
+  disabledHint = "Cloud chat connects in the next build phase. Your history and settings already work.",
+  onSend,
+  listening = false,
+  onMic,
+  micEnabled = false,
+}: ComposerProps) {
   const [text, setText] = useState("");
-  const ready = false;
+  const canSend = ready && Boolean(onSend) && Boolean(text.trim());
 
   return (
-    <div className="border-t border-border bg-bg/80 p-4 backdrop-blur">
+    <div className="border-t border-jarvis/15 bg-bg/80 p-4 backdrop-blur">
       <form
         className="mx-auto flex max-w-3xl items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
+          const next = text.trim();
+          if (!canSend || !onSend || !next) return;
+          onSend(next);
+          setText("");
         }}
       >
-        <label htmlFor="composer" className="sr-only">Message MYai</label>
+        <label htmlFor="composer" className="sr-only">
+          Message Jarvis
+        </label>
         <textarea
           id="composer"
           rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Message MYai…"
-          className="max-h-48 min-h-11 flex-1 resize-y rounded-md border border-border bg-surface px-3 py-2.5 text-sm focus:border-primary focus:outline-none"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              (e.currentTarget.form as HTMLFormElement | null)?.requestSubmit();
+            }
+          }}
+          placeholder={listening ? "Listening…" : placeholder}
+          className="max-h-48 min-h-11 flex-1 resize-y rounded-md border border-jarvis/25 bg-surface px-3 py-2.5 text-sm focus:border-jarvis focus:outline-none"
         />
-        <Button type="submit" disabled={!ready || !text.trim()} title={ready ? "Send" : "Chat engine not connected yet"}>
+        {micEnabled && onMic && (
+          <Button type="button" variant={listening ? "primary" : "outline"} onClick={onMic} aria-pressed={listening}>
+            {listening ? "Stop" : "Mic"}
+          </Button>
+        )}
+        <Button type="submit" disabled={!canSend} title={canSend ? "Send" : ready ? "Type a message first" : "Cloud chat is not connected yet"}>
           Send
         </Button>
       </form>
-      {!ready && (
-        <p className="mx-auto mt-2 max-w-3xl text-center text-xs text-text-muted">
-          The chat engine connects in the next build phase. Your history and settings already work.
-        </p>
-      )}
+      {!ready && <p className="mx-auto mt-2 max-w-3xl text-center text-xs text-text-muted">{disabledHint}</p>}
     </div>
   );
 }

@@ -33,7 +33,7 @@ export default function PricingPage() {
             Start free
           </ButtonLink>
         </Card>
-        <Card className="glow flex flex-col">
+        <Card className="flex flex-col border-primary/30">
           <h2 className="text-2xl font-bold">
             <span className="text-brand-gradient">Pro</span>
           </h2>

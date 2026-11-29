@@ -302,15 +302,19 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 
 ---
 
-## 9. Add the OpenAI key (needed in phase 5, not for sign-in)
+## 9. Add the OpenAI key (for AI replies, not for sign-in)
 
-Do this only when `chatStream` exists. The key never goes in the repo, `.env`, or any `NEXT_PUBLIC_` variable.
+`askAssistant` (the hologram assistant's question → answer call) uses it now; `chatStream` will use the same secret in phase 5. Without the key, the assistant falls back to built-in sample replies. The key never goes in the repo, `.env`, or any `NEXT_PUBLIC_` variable.
+
+**Local emulator:** create `apps/functions/.secret.local` (git-ignored) containing one line, `OPENAI_API_KEY=sk-...`, then restart `pnpm emulators`.
+
+**Cloud project:**
 
 ```bash
 cd firebase
 pnpm exec firebase functions:secrets:set OPENAI_API_KEY      # paste the key when asked
 ```
-Then the function declares `secrets: ["OPENAI_API_KEY"]` in its options and reads `process.env.OPENAI_API_KEY` at run time. Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
+The function declares the secret with `defineSecret("OPENAI_API_KEY")` and reads it at run time. Each question counts against the plan's daily `chats` limit and records tokens in `usage_records`. Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
 
 ---
 

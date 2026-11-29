@@ -30,11 +30,11 @@ export function Sidebar() {
         </button>
       </div>
       <ButtonLink href="/chat" className="w-full">
-        + New chat
+        + New briefing
       </ButtonLink>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <p className="mb-2 px-2 text-xs font-semibold uppercase tracking-wider text-text-muted">Recent</p>
+        <p className="mb-2 px-2 font-hud text-[10px] tracking-[0.28em] text-jarvis">RECENT</p>
         {error && <p className="px-2 text-xs text-danger">{error}</p>}
         {items === undefined && <p className="px-2 text-xs text-text-muted">Loading…</p>}
         {items?.length === 0 && <p className="px-2 text-xs text-text-muted">No conversations yet.</p>}
@@ -51,7 +51,7 @@ export function Sidebar() {
                     active ? "bg-surface-raised text-text" : "text-text-muted hover:bg-surface-raised hover:text-text"
                   }`}
                 >
-                  {c.title || "Untitled chat"}
+                  {c.title || "Untitled briefing"}
                 </Link>
               </li>
             );
@@ -89,7 +89,7 @@ export function Sidebar() {
         <Wordmark href="/chat" />
         <span className="w-5" />
       </div>
-      <aside className="hidden w-72 shrink-0 border-r border-border bg-surface/70 md:block">{content}</aside>
+      <aside className="hidden w-72 shrink-0 border-r border-jarvis/15 bg-surface/70 md:block">{content}</aside>
       {open && (
         <div className="fixed inset-0 z-40 md:hidden">
           <div className="absolute inset-0 bg-black/60" onClick={() => setOpen(false)} />

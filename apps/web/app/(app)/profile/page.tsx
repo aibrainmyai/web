@@ -45,7 +45,7 @@ export default function ProfilePage() {
             <p className="text-sm font-medium">Email</p>
             <p className="text-sm text-text-muted">{user.email}</p>
             {!user.emailVerified && (
-              <p className="text-xs text-highlight">
+                <p className="text-xs text-primary-soft">
                 Not verified yet.{" "}
                 <button
                   type="button"

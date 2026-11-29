@@ -12,6 +12,6 @@ export function PageShell({ title, intro, children }: { title: string; intro?: s
 
 export function DraftBanner({ children }: { children: ReactNode }) {
   return (
-    <p className="rounded-md border border-highlight/40 bg-highlight/10 px-3 py-2 text-sm text-highlight">{children}</p>
+    <p className="rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-sm text-primary-soft">{children}</p>
   );
 }
