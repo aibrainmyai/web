@@ -60,7 +60,7 @@ function RegisterForm() {
   return (
     <>
       <h1 className="mb-1 text-2xl font-bold">Create your account</h1>
-      <p className="mb-6 text-sm text-text-muted">Free to start. One account for web and mobile.</p>
+      <p className="mb-6 text-sm text-text-muted">Free to start. Jarvis is your personal assistant on web and mobile.</p>
       {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}
       <GoogleButton onError={setError} />
       <Divider />

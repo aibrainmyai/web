@@ -7,6 +7,8 @@ import type { Conversation, Message, WithId } from "@myai/shared-types";
 import { firebase } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { Composer } from "@/components/app/Composer";
+import { JarvisMessage } from "@/components/jarvis/JarvisMessage";
+import { JarvisStatus } from "@/components/jarvis/JarvisStatus";
 import { Notice, Spinner } from "@/components/ui";
 
 export default function ChatPage() {
@@ -44,24 +46,22 @@ export default function ChatPage() {
     );
 
   return (
-    <div className="flex min-h-full flex-1 flex-col">
-      <header className="border-b border-border px-4 py-3">
-        <h1 className="mx-auto max-w-3xl truncate font-bold">{conv.title || "Untitled chat"}</h1>
+    <div className="relative flex min-h-full flex-1 flex-col">
+      <div className="pointer-events-none absolute inset-0 jarvis-scan" aria-hidden />
+      <header className="border-b border-jarvis/15 px-4 py-3">
+        <div className="mx-auto max-w-3xl space-y-2">
+          <JarvisStatus />
+          <h1 className="truncate font-bold">{conv.title || "Untitled briefing"}</h1>
+        </div>
       </header>
-      <div className="mx-auto w-full max-w-3xl flex-1 space-y-4 px-4 py-6">
+      <div className="mx-auto w-full max-w-3xl flex-1 space-y-5 px-4 py-6">
         {messages.map((m) => (
-          <div key={m.id} className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
-            {/* Plain text for now; safe markdown rendering arrives with the chat engine (phase 5). */}
-            <div
-              className={`max-w-[85%] whitespace-pre-wrap rounded-lg px-4 py-3 text-sm ${
-                m.role === "user" ? "bg-brand-gradient text-white" : "border border-border bg-surface"
-              }`}
-            >
-              {m.content}
-              {m.status === "error" && <p className="mt-2 text-xs text-danger">This reply failed.</p>}
-              {m.status === "stopped" && <p className="mt-2 text-xs text-text-muted">Stopped.</p>}
-            </div>
-          </div>
+          <JarvisMessage
+            key={m.id}
+            role={m.role === "system" ? "assistant" : m.role}
+            content={m.content}
+            status={m.status}
+          />
         ))}
       </div>
       <div className="sticky bottom-0">

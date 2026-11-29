@@ -44,3 +44,20 @@ export const loginForm = z.object({
   email: emailSchema,
   password: z.string().min(1, "Enter your password"),
 });
+
+/** Hologram assistant question (interim, before chatStream in phase 5). Mirrored in apps/functions. */
+export const askAssistantInput = z
+  .object({
+    question: z.string().trim().min(1).max(2000),
+    history: z
+      .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(2000) }).strict())
+      .max(8)
+      .optional(),
+    persona: z.enum(["business-female", "business-male", "funky-female", "funky-male"]).optional(),
+    firstName: z.string().trim().max(40).optional(),
+  })
+  .strict();
+export type AskAssistantInput = z.infer<typeof askAssistantInput>;
+
+export const askAssistantOutput = z.object({ answer: z.string() });
+export type AskAssistantOutput = z.infer<typeof askAssistantOutput>;

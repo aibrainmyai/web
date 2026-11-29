@@ -1,18 +1,19 @@
-/* MYai design tokens for Tailwind CSS 4. Mirrors src/index.ts. Approximate poster values (PLAN section 2). */
+/* MYai design tokens for Tailwind CSS 4. Mirrors src/index.ts. */
 @theme {
-  --color-bg: #010416;
-  --color-bg-deep: #0c0825;
-  --color-surface: #00051b;
-  --color-surface-raised: #06113e;
-  --color-border: #332d6f;
-  --color-primary: #5b71fa;
-  --color-primary-soft: #6989f8;
-  --color-secondary: #bd32c1;
-  --color-highlight: #ffbeff;
-  --color-text: #fefefe;
-  --color-text-muted: #857eae;
-  --color-danger: #f2557a;
-  --color-success: #3dd68c;
+  --color-bg: #0a0a0b;
+  --color-bg-deep: #070708;
+  --color-surface: #111113;
+  --color-surface-raised: #19191c;
+  --color-border: #27272b;
+  --color-primary: #0d7f72;
+  --color-primary-soft: #45b5a5;
+  --color-secondary: #0a675d;
+  --color-highlight: #9adcd1;
+  --color-text: #ededef;
+  --color-text-muted: #8e8e96;
+  --color-danger: #e5484d;
+  --color-success: #30a46c;
+  --color-jarvis: #8e8e96;
 
   --radius-sm: 8px;
   --radius-md: 12px;
