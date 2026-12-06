@@ -45,19 +45,46 @@ export const loginForm = z.object({
   password: z.string().min(1, "Enter your password"),
 });
 
-/** Hologram assistant question (interim, before chatStream in phase 5). Mirrored in apps/functions. */
+/** The three MyAI assistants. All share one model; only the system prompt differs. Mirrored in apps/functions. */
+export const personaIds = ["hang-tuah", "hang-jebat", "hang-lekir"] as const;
+export type PersonaId = (typeof personaIds)[number];
+
+/** One question to askAssistant. Without conversationId the server starts a new saved conversation. */
 export const askAssistantInput = z
   .object({
     question: z.string().trim().min(1).max(2000),
-    history: z
-      .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(2000) }).strict())
-      .max(8)
+    persona: z.enum(personaIds).optional(),
+    conversationId: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,128}$/)
       .optional(),
-    persona: z.enum(["business-female", "business-male", "funky-female", "funky-male"]).optional(),
+    /**
+     * Retry: the id of the saved user message to answer again (with conversationId). The server answers
+     * that saved question and does not save it a second time; `question` is then ignored.
+     */
+    retryOf: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,128}$/)
+      .optional(),
     firstName: z.string().trim().max(40).optional(),
   })
   .strict();
 export type AskAssistantInput = z.infer<typeof askAssistantInput>;
 
-export const askAssistantOutput = z.object({ answer: z.string() });
+export const askAssistantOutput = z.object({ conversationId: z.string(), answer: z.string() });
 export type AskAssistantOutput = z.infer<typeof askAssistantOutput>;
+
+/** Streamed pieces: "meta" arrives first with the saved conversation and question ids, then "delta" text pieces. */
+export type AskAssistantChunk =
+  | { type: "meta"; conversationId: string; userMessageId: string }
+  | { type: "delta"; text: string };
+
+/** HttpsError details askAssistant may attach. `offer` names the persona the app may suggest instead. */
+export type AskAssistantErrorDetails = {
+  offer?: PersonaId;
+  conversationId?: string;
+  /** The saved question, to pass as retryOf when trying again. */
+  userMessageId?: string;
+  partial?: boolean;
+  model?: string;
+};

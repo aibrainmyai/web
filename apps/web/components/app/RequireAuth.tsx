@@ -66,7 +66,7 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
             You accept the <a className="text-primary-soft underline" href="/terms" target="_blank">terms of use</a> and
             the <a className="text-primary-soft underline" href="/privacy" target="_blank">privacy notice</a>.
           </li>
-          <li>Your messages and files are sent to MYai&apos;s AI provider, outside Malaysia, to generate replies.</li>
+          <li>Your messages and files are sent to MyAI&apos;s AI provider, outside Malaysia, to generate replies.</li>
           <li>AI answers can be wrong. Check anything important.</li>
         </ul>
         {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}

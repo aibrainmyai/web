@@ -47,7 +47,7 @@ function LoginForm() {
   return (
     <>
       <h1 className="mb-1 text-2xl font-bold">Welcome back</h1>
-      <p className="mb-6 text-sm text-text-muted">Sign in so Jarvis can continue your briefing.</p>
+      <p className="mb-6 text-sm text-text-muted">Sign in so MyAI can continue your briefing.</p>
       {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}
       <GoogleButton onError={setError} />
       <Divider />
@@ -64,7 +64,7 @@ function LoginForm() {
         </Button>
       </form>
       <p className="mt-6 text-center text-sm text-text-muted">
-        New to MYai?{" "}
+        New to MyAI?{" "}
         <Link href="/register" className="font-semibold text-primary-soft hover:underline">
           Create an account
         </Link>

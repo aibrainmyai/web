@@ -9,10 +9,10 @@ const quickActions = [
 ];
 
 const pillars = [
-  { title: "A named assistant", body: "Jarvis greets you, keeps the thread, and treats every request as a briefing — not a blank chat box." },
+  { title: "Named assistants", body: "Hang Tuah, Hang Jebat and Hang Lekir greet you, keep the thread, and treat every request as a briefing — not a blank chat box." },
   { title: "Four languages", body: "English, Bahasa Melayu, 中文 and தமிழ், in the same conversation." },
   { title: "One account everywhere", body: "Start on the web, continue on your phone. Same history, same settings." },
-  { title: "Private by design", body: "Your chats are yours. You choose what Jarvis remembers, and can delete it." },
+  { title: "Private by design", body: "Your chats are yours. You choose what MyAI remembers, and can delete it." },
 ];
 
 export default function HomePage() {
@@ -27,14 +27,14 @@ export default function HomePage() {
             </p>
             <h1 className="text-4xl font-extrabold leading-tight tracking-tight sm:text-6xl">
               At your service.
-              <span className="mt-2 block text-brand-gradient">This is Jarvis.</span>
+              <span className="mt-2 block text-brand-gradient">This is MyAI.</span>
             </h1>
             <p className="max-w-xl text-lg text-text-muted">
-              MYai’s personal assistant for writing, planning and learning — in the language you think in.
+              MyAI’s personal assistant for writing, planning and learning — in the language you think in.
             </p>
             <div className="flex flex-wrap gap-3">
               <ButtonLink href="/register" className="px-6 py-3 text-base">
-                Engage Jarvis
+                Engage MyAI
               </ButtonLink>
               <ButtonLink href="/features" variant="outline" className="px-6 py-3 text-base">
                 See capabilities
@@ -75,7 +75,7 @@ export default function HomePage() {
 
       <section className="mx-auto max-w-3xl px-4 py-20 text-center">
         <h2 className="mb-4 text-3xl font-extrabold">Ready when you are</h2>
-        <p className="mb-8 text-text-muted">Free to start. No card needed. Jarvis stands by.</p>
+        <p className="mb-8 text-text-muted">Free to start. No card needed. MyAI stands by.</p>
         <ButtonLink href="/register" className="px-8 py-3 text-base">
           Create your account
         </ButtonLink>

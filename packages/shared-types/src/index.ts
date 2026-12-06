@@ -11,6 +11,7 @@ export type Role = "user" | "support" | "admin";
 export type LanguageCode = "en" | "ms" | "zh" | "ta";
 export type ChatMode = "chat" | "write" | "learn" | "work";
 export type MessageRole = "user" | "assistant" | "system";
+/** "error" marks a failed reply; it may hold the partial text that arrived before the failure. */
 export type MessageStatus = "streaming" | "complete" | "stopped" | "error";
 
 export const LANGUAGES: Record<LanguageCode, string> = {
@@ -43,6 +44,8 @@ export interface Conversation {
   preview: string;
   lastMessageAt: TimestampLike;
   archived: boolean;
+  /** Assistant persona that last answered (hang-tuah, hang-jebat or hang-lekir). */
+  persona?: string;
   createdAt: TimestampLike;
   updatedAt: TimestampLike;
 }
@@ -53,6 +56,8 @@ export interface Message {
   content: string;
   attachmentIds: string[];
   modelId: string | null;
+  /** Persona that wrote an assistant message; null on user messages. */
+  persona?: string | null;
   tokensIn: number;
   tokensOut: number;
   status: MessageStatus;

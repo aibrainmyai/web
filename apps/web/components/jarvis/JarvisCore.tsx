@@ -20,7 +20,7 @@ export function JarvisCore({ size = "md", listening = false }: { size?: Size; li
       <div className="jarvis-ring absolute inset-[18%] rounded-full border border-jarvis/40" />
       <div className={`absolute inset-[32%] rounded-full bg-primary/15 blur-lg ${listening ? "animate-pulse" : ""}`} />
       <div className="absolute inset-[36%] grid place-items-center rounded-full border border-border bg-surface-raised">
-        <span className={`font-hud font-bold text-jarvis ${marks[size]}`}>J</span>
+        <span className={`font-hud font-bold text-jarvis ${marks[size]}`}>M</span>
       </div>
     </div>
   );

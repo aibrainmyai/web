@@ -15,11 +15,11 @@ type ComposerProps = {
 
 /**
  * Message box. Cloud sending stays off until chatStream exists (phase 5).
- * Local Jarvis briefings pass onSend from the new-chat screen.
+ * Local MyAI briefings pass onSend from the new-chat screen.
  */
 export function Composer({
   ready = false,
-  placeholder = "Address Jarvis…",
+  placeholder = "Message MyAI…",
   disabledHint = "Cloud chat connects in the next build phase. Your history and settings already work.",
   onSend,
   listening = false,
@@ -42,7 +42,7 @@ export function Composer({
         }}
       >
         <label htmlFor="composer" className="sr-only">
-          Message Jarvis
+          Message MyAI
         </label>
         <textarea
           id="composer"

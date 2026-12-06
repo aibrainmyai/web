@@ -27,14 +27,17 @@ const VIEWS = [
 
 type Props = {
   mode: HoloMode;
+  /** The hologram body. A visual choice only; the assistant persona is separate. */
   avatar: AvatarConfig;
+  /** Persona name shown in the status label, e.g. "Hang Tuah". */
+  assistantName: string;
   onAvatarChange: (id: AvatarId) => void;
   className?: string;
 };
 
 /** 3D holographic assistant. Drag or swipe to rotate 360°, scroll or pinch to zoom. */
 export const HologramAssistant = forwardRef<HologramHandle, Props>(function HologramAssistant(
-  { mode, avatar, onAvatarChange, className = "" },
+  { mode, avatar, assistantName, onAvatarChange, className = "" },
   ref,
 ) {
   const mount = useRef<HTMLDivElement>(null);
@@ -57,10 +60,27 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
         scene.setAvatar(latest.current.avatar);
         scene.setMode(latest.current.mode);
         holo.current = scene;
+        // A lost GPU context leaves a frozen canvas, so drop the scene and show the same fallback as a failed start.
+        canvas = mount.current.querySelector("canvas");
+        canvas?.addEventListener("webglcontextlost", onContextLost);
       })
       .catch(() => setFailed(true));
+
+    let canvas: HTMLCanvasElement | null = null;
+    function onContextLost() {
+      canvas?.removeEventListener("webglcontextlost", onContextLost);
+      try {
+        holo.current?.dispose();
+      } catch {
+        /* the context is already gone */
+      }
+      holo.current = null;
+      setFailed(true);
+    }
+
     return () => {
       cancelled = true;
+      canvas?.removeEventListener("webglcontextlost", onContextLost);
       holo.current?.dispose();
       holo.current = null;
     };
@@ -87,7 +107,7 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
         ref={mount}
         className="absolute inset-0 cursor-grab active:cursor-grabbing"
         role="img"
-        aria-label={`${avatar.name}, holographic assistant, ${label.text.toLowerCase()}. Drag to rotate.`}
+        aria-label={`${assistantName}, holographic assistant, ${label.text.toLowerCase()}. Drag to rotate.`}
       />
       {failed && (
         <p className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-text-muted">
@@ -97,12 +117,12 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
 
       <div className="pointer-events-none absolute left-4 top-4 flex items-center gap-2 rounded-md border border-white/10 bg-black/45 px-2.5 py-1.5 text-xs font-medium text-text backdrop-blur">
         <span className={`inline-block size-1.5 rounded-full ${label.dot}`} />
-        {avatar.name} · {label.text}
+        {assistantName} · {label.text}
       </div>
 
       <div
         role="radiogroup"
-        aria-label="Assistant"
+        aria-label="Hologram body"
         className="absolute right-3 top-3 grid grid-cols-2 gap-1 rounded-md border border-white/10 bg-black/45 p-1 backdrop-blur sm:flex"
       >
         {AVATARS.map((a) => {
@@ -118,10 +138,7 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
                 on ? "bg-white/12 text-text" : "text-text-muted hover:bg-white/8 hover:text-text"
               }`}
             >
-              <span className="block font-semibold">{a.name}</span>
-              <span className="block text-[10px] opacity-75">
-                {a.role} · {a.gender === "female" ? "F" : "M"}
-              </span>
+              {a.label}
             </button>
           );
         })}
