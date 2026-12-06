@@ -2,6 +2,9 @@
 > (`apps/web/lib/` is tracked, `allowBuilds` is set, Functions have a `predeploy` build). Sections 1, 2 and 8 step 1
 > are kept only as background. `pnpm seed:emulator` (and the `--confirm` form in `apps/functions/scripts/seed-plans.mjs`)
 > creates the plan documents the Usage page needs. `pnpm test:rules` runs the security-rules tests.
+>
+> **Status after Milestone 1 (PR #3):** chat works. `askAssistant` streams the answer, saves each conversation under
+> `users/{uid}/conversations`, and reads the OpenAI key from Secret Manager (`OPENAI_API_KEY`, section 9).
 
 # Connect MYai (GitHub repo `aibrainmyai/web`) to your Firebase account
 
@@ -271,9 +274,9 @@ Things to know:
 
 ## 8. Deploy the Cloud Functions (fix problem C)
 
-**What is in the repo:** one function, `bootstrapAccount`, TypeScript, ESM, Node 24 (`engines.node = "24"`, `firebase.json` runtime `nodejs24`), region asia-southeast1.
+**What is in the repo:** two functions, `bootstrapAccount` (creates the profile) and `askAssistant` (streams answers and saves conversations; needs the section 9 secret). TypeScript, ESM, Node 24 (`engines.node = "24"`, `firebase.json` runtime `nodejs24`), region asia-southeast1.
 
-**Step 1. Add a build step before deploy.** In `firebase/firebase.json`, change the functions entry to:
+**Step 1. Build step before deploy (already in the repo).** `firebase/firebase.json` has this functions entry:
 ```json
 "functions": [
   {
@@ -298,7 +301,7 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 
 **Known limitation to be aware of:** the functions package has no `@myai/*` workspace dependencies today (the shared schema is duplicated inside `bootstrapAccount.ts`, with a comment saying so). That is why the deploy can work at all. The moment someone imports `@myai/shared-schemas` into Functions, Cloud Build will fail because it cannot resolve workspace packages. That is the "phase 2" bundling task already noted in the code. Do not import workspace packages into Functions until it is done.
 
-**Step 4. Check it:** Console → **Functions** should list `bootstrapAccount` in `asia-southeast1`. Test by signing up in the web app, then confirm a `users/<uid>` document appears in Firestore with `planId: "free"` and `role: "user"`.
+**Step 4. Check it:** Console → **Functions** should list `bootstrapAccount` and `askAssistant` in `asia-southeast1`. Test by signing up in the web app, then confirm a `users/<uid>` document appears in Firestore with `planId: "free"` and `role: "user"`.
 
 ---
 
@@ -314,7 +317,7 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 cd firebase
 pnpm exec firebase functions:secrets:set OPENAI_API_KEY      # paste the key when asked
 ```
-The function declares the secret with `defineSecret("OPENAI_API_KEY")` and reads it at run time. Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens in `usage_records`. All three assistants use the model in `MODEL_ID` (`apps/functions/src/assistant/personas.ts`); it must be listed in the plan's `allowedModels`. Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
+The function declares the secret with `defineSecret("OPENAI_API_KEY")` and reads it at run time. Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens in `usage_records`. All three assistants use the model in `MODEL_ID` (`apps/functions/src/assistant/personas.ts`); it must be listed in the plan's `allowedModels`, so seed the plans in the cloud project too (`apps/functions/scripts/seed-plans.mjs`, `--confirm` form); without a plan document every question fails with "not enabled for your plan". Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
 
 ---
 
@@ -387,7 +390,9 @@ Tick these in order. Stop at the first failure.
 - [ ] `apps/web/.env.local` has the five real values; no `.env.local` shows in `git status`
 - [ ] Email/Password and Google enabled; `localhost` authorized
 - [ ] Rules and indexes deployed; Rules tab shows deny-by-default; indexes show "Enabled"
-- [ ] `bootstrapAccount` visible in Console → Functions, region asia-southeast1
+- [ ] `bootstrapAccount` and `askAssistant` visible in Console → Functions, region asia-southeast1
+- [ ] `OPENAI_API_KEY` set with `functions:secrets:set`; `plans/free` and `plans/pro` seeded
+- [ ] Ask one question on /chat → the answer streams and the conversation appears in the sidebar (this is also the live check of `MODEL_ID`)
 - [ ] Register on http://localhost:3000 → a user appears in Authentication **and** `users/<uid>` appears in Firestore
 - [ ] Consent screen appears, you accept, `users/<uid>/consents/…` is written
 - [ ] Settings page: change language → the document updates (this proves the rules allow `updatedAt == request.time`)
@@ -411,6 +416,9 @@ Tick these in order. Stop at the first failure.
 | Google popup closes immediately | Popup blocker, or the third-party-cookie setting on the browser | Allow the popup; try another browser |
 | Deploy: "Billing account required" | Project is on Spark | Section 3, step 2 |
 | `ERR_PNPM_IGNORED_BUILDS` | Problem B | Section 2 |
+| "The AI service is not configured on the server yet" | `OPENAI_API_KEY` not set, or set after the last functions deploy | Section 9, then redeploy functions |
+| "The assistant model … is not enabled for your plan" | Plan documents not seeded, or `MODEL_ID` missing from `allowedModels` | Seed the plans (section 9) |
+| "The AI service does not offer the model gpt-5.4-nano" | OpenAI rejected `MODEL_ID` | Set `MODEL_ID` to `gpt-5-nano` in `apps/functions/src/assistant/personas.ts`, add it to `allowedModels`, redeploy |
 | Works locally, `auth/network-request-failed` after deploy | Left `NEXT_PUBLIC_USE_EMULATORS=true` in the host's environment | Set it to `false` and redeploy |
 
 ---
@@ -418,7 +426,7 @@ Tick these in order. Stop at the first failure.
 ## 16. What this guide does **not** cover yet
 
 - **Mobile (Android/iOS).** The repo has no mobile app. When it does: Expo development builds with React Native Firebase (Expo Go cannot run it), plus `google-services.json` / `GoogleService-Info.plist` per project. That is its own guide.
-- **`chatStream`** (the AI reply function), the Composer's Send button, memory/RAG. Phase 5 in the code comments.
+- **Memory/RAG and attachments in chat.** Chat itself is live (`askAssistant`, section 9); these are not built yet.
 - **Admin app and admin custom claims.** `bootstrapAccount` only ever sets `role: "user"`; there is no function to grant `admin` yet.
 - **Backups, monitoring, Crashlytics.** In the plan, not in the repo.
 - **The ten owner decisions from section 1 of the plan** (brand, pricing, languages, etc.) are still open. None of them block the steps above, but a few (for example the Storage 20 MB / file-type limits in `storage.rules`) are marked "proposal awaiting owner confirmation" in the code.
