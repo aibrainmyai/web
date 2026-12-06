@@ -1,7 +1,7 @@
 {
   "projects": {
     "default": "demo-myai",
-    "dev": "myai-dev",
+    "dev": "myai-fc5fa",
     "prod": "myai-prod"
   }
 }
