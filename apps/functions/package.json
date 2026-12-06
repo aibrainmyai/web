@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsc -p tsconfig.json --watch",
-    "seed": "node scripts/seed-plans.mjs"
+    "seed": "node scripts/seed-plans.mjs",
+    "test": "tsc -p tsconfig.json && node --test test/sse.test.mjs"
   },
   "dependencies": {
     "firebase-admin": "14.5.1",

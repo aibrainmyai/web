@@ -16,7 +16,7 @@ export function JarvisStatus({ listening = false, thinking = false }: { listenin
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 font-hud text-[10px] tracking-[0.28em] text-jarvis/90">
       <p>
-        JARVIS <span className="text-text-muted">//</span> PERSONAL ASSISTANT
+        MyAI <span className="text-text-muted">//</span> PERSONAL ASSISTANT
       </p>
       <p className="flex items-center gap-2 text-text-muted">
         <span className={`inline-block size-1.5 rounded-full ${listening || thinking ? "bg-highlight animate-pulse" : "bg-success"}`} />

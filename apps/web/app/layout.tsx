@@ -5,9 +5,9 @@ import "./globals.css";
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
 
 export const metadata: Metadata = {
-  title: { default: "MYai Jarvis", template: "%s · MYai" },
+  title: { default: "MyAI", template: "%s · MyAI" },
   description:
-    "MYai Jarvis: your personal AI assistant in English, Bahasa Melayu, Chinese and Tamil. Proudly Malaysian.",
+    "MyAI: your personal AI assistant in English, Bahasa Melayu, Chinese and Tamil. Proudly Malaysian.",
 };
 
 export const viewport: Viewport = {

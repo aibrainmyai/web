@@ -1,5 +1,6 @@
 import { httpsCallable, type Functions } from "firebase/functions";
 import type {
+  AskAssistantChunk,
   AskAssistantInput,
   AskAssistantOutput,
   BootstrapAccountInput,
@@ -18,10 +19,15 @@ export function createApiClient(functions: Functions) {
       const res = await call(input);
       return res.data;
     },
-    async askAssistant(input: AskAssistantInput): Promise<AskAssistantOutput> {
-      const call = httpsCallable<AskAssistantInput, AskAssistantOutput>(functions, "askAssistant", { timeout: 70_000 });
-      const res = await call(input);
-      return res.data;
+    /**
+     * Streams an answer. Iterate `stream` for chunks, then await `data` for the final result.
+     * Errors reject both; HttpsError details are typed as AskAssistantErrorDetails.
+     */
+    askAssistantStream(input: AskAssistantInput, options?: { signal?: AbortSignal }) {
+      const call = httpsCallable<AskAssistantInput, AskAssistantOutput, AskAssistantChunk>(functions, "askAssistant", {
+        timeout: 190_000,
+      });
+      return call.stream(input, options);
     },
   };
 }

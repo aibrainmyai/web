@@ -46,6 +46,11 @@ export function startListening(onText: (transcript: string) => void, onStop: () 
   };
 }
 
+/** True when the browser can read text aloud. */
+export function synthesisSupported(): boolean {
+  return typeof window !== "undefined" && "speechSynthesis" in window;
+}
+
 export type SpeakHooks = {
   onStart?: () => void;
   /** Fired at each spoken word, used to drive lip sync. */

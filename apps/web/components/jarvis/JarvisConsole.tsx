@@ -1,123 +1,228 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { jarvisHeadline, jarvisReply, jarvisStarters, type JarvisTurn } from "@/lib/jarvis";
-import { silence, speak, speechSupported, startListening } from "@/lib/jarvisSpeech";
+import { usePathname } from "next/navigation";
+import { collection, doc, getDoc, getDocs, orderBy, query } from "firebase/firestore";
+import type { Message } from "@myai/shared-types";
+import type { AskAssistantErrorDetails } from "@myai/shared-schemas";
+import { createApiClient } from "@myai/api-client";
+import { jarvisHeadline, jarvisStarters, type JarvisTurn } from "@/lib/jarvis";
+import { silence, speak, speechSupported, startListening, synthesisSupported } from "@/lib/jarvisSpeech";
+import { avatarById, DEFAULT_AVATAR, type AvatarId } from "@/lib/avatars";
+import { DEFAULT_PERSONA, PERSONAS, personaById, type PersonaId } from "@/lib/personas";
+import { firebase } from "@/lib/firebase";
+import { useAuth } from "@/lib/auth";
 import { Composer } from "@/components/app/Composer";
 import { JarvisMessage } from "@/components/jarvis/JarvisMessage";
 import { JarvisStatus } from "@/components/jarvis/JarvisStatus";
 import { HologramAssistant, type HologramHandle, type HoloMode } from "@/components/hologram/HologramAssistant";
-import { avatarById, DEFAULT_AVATAR, type AvatarId } from "@/lib/avatars";
-import { createApiClient } from "@myai/api-client";
-import { firebase } from "@/lib/firebase";
+import { Button, Notice, Spinner } from "@/components/ui";
 
+/** Stored body choice. The key predates the persona split and is kept so existing choices survive. */
 const AVATAR_KEY = "jarvis.avatar";
+const PERSONA_KEY = "myai.persona";
 
-/** Minimum time in thinking mode, so the gold state is visible even for very fast replies. */
-const THINK_MS = 900;
+type Phase = "idle" | "thinking" | "streaming";
+/** `userMessageId` is the saved question, so a retry answers it without saving it a second time. */
+type Failure = { message: string; offer?: PersonaId; question: string; userMessageId?: string };
 
-/** Error codes that mean "the AI is not set up here", so the console switches to on-device replies. */
-const NOT_CONFIGURED = new Set(["functions/failed-precondition", "functions/not-found", "functions/internal"]);
-
-async function askCloud(input: Parameters<ReturnType<typeof createApiClient>["askAssistant"]>[0]) {
-  return createApiClient(firebase().functions).askAssistant(input);
+/** The server's own message where there is one; the SDK falls back to the bare code otherwise. */
+function describeError(err: unknown): { message: string; details: AskAssistantErrorDetails } {
+  const e = err as { code?: string; message?: string; details?: unknown };
+  const details = (e.details && typeof e.details === "object" ? e.details : {}) as AskAssistantErrorDetails;
+  const code = (e.code ?? "").replace(/^functions\//, "");
+  // The SDK appends " [httpStatus]" to every message; on a streamed call that is " [0]".
+  const raw = (e.message ?? "").replace(/\s*\[\d+\]$/, "").trim();
+  const message = raw && raw.toLowerCase() !== code ? raw : `The request failed (${code || "unknown error"}).`;
+  return { message, details };
 }
 
-export function JarvisConsole({ firstName }: { firstName?: string }) {
+function toTurn(id: string, m: Message): JarvisTurn {
+  return {
+    id,
+    role: m.role === "user" ? "user" : "assistant",
+    content: m.content,
+    status: m.status === "error" ? "error" : "complete",
+    persona: m.persona ?? null,
+  };
+}
+
+/**
+ * The assistant screen. Without `conversationId` it starts a new thread, which the server saves on the
+ * first question; with one, it loads that saved thread and continues it.
+ */
+export function JarvisConsole({ firstName, conversationId: initialId }: { firstName?: string; conversationId?: string }) {
+  const { user } = useAuth();
+  const pathname = usePathname();
+  const [convId, setConvId] = useState<string | null>(initialId ?? null);
+  const [load, setLoad] = useState<"ready" | "loading" | "missing" | "error">(initialId ? "loading" : "ready");
   const [turns, setTurns] = useState<JarvisTurn[]>([]);
-  const [thinking, setThinking] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
+  const [phase, setPhase] = useState<Phase>("idle");
   const [listening, setListening] = useState(false);
-  const [voiceOn, setVoiceOn] = useState(true);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [micOk, setMicOk] = useState(false);
+  const [ttsOk, setTtsOk] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [avatarId, setAvatarId] = useState<AvatarId>(DEFAULT_AVATAR);
+  const [personaId, setPersonaId] = useState<PersonaId>(DEFAULT_PERSONA);
   const stopMic = useRef<(() => void) | null>(null);
+  const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const hologram = useRef<HologramHandle>(null);
-  const timers = useRef<number[]>([]);
-  const [avatarId, setAvatarId] = useState<AvatarId>(DEFAULT_AVATAR);
-  /** False once the cloud AI reported it is not configured; replies then come from the device. */
-  const [cloudAi, setCloudAi] = useState(true);
   const avatar = avatarById(avatarId);
+  const persona = personaById(personaId);
+  const busy = phase !== "idle";
 
   useEffect(() => {
     setMicOk(speechSupported());
+    setTtsOk(synthesisSupported());
     setAvatarId(avatarById(window.localStorage.getItem(AVATAR_KEY)).id);
+    setPersonaId(personaById(window.localStorage.getItem(PERSONA_KEY)).id);
   }, []);
 
-  function chooseAvatar(id: AvatarId) {
+  // Load a saved thread once. New turns are then added locally as they stream.
+  useEffect(() => {
+    if (!initialId || !user) return;
+    let live = true;
+    const conv = doc(firebase().db, "users", user.uid, "conversations", initialId);
+    Promise.all([getDoc(conv), getDocs(query(collection(conv, "messages"), orderBy("createdAt", "asc")))])
+      .then(([c, msgs]) => {
+        if (!live) return;
+        if (!c.exists()) return setLoad("missing");
+        setTurns(
+          msgs.docs.filter((d) => (d.data() as Message).role !== "system").map((d) => toTurn(d.id, d.data() as Message)),
+        );
+        setLoad("ready");
+      })
+      .catch(() => live && setLoad("error"));
+    return () => {
+      live = false;
+    };
+  }, [initialId, user]);
+
+  // On a new thread the URL is swapped to /chat/{id} without remounting; "New briefing" (/chat) starts over.
+  useEffect(() => {
+    if (initialId || pathname !== "/chat" || !convId) return;
+    abort.current?.abort();
+    abort.current = null;
     silence();
-    setSpeaking(false);
-    setAvatarId(id);
-    window.localStorage.setItem(AVATAR_KEY, id);
-  }
+    setConvId(null);
+    setTurns([]);
+    setFailure(null);
+    setPhase("idle");
+    setSpeakingId(null);
+    // Only a route change should reset; convId changes on its own while a thread starts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
 
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight, behavior: "smooth" });
-  }, [turns, thinking]);
+  }, [turns, phase, failure]);
 
   useEffect(
     () => () => {
       stopMic.current?.();
+      abort.current?.abort();
       silence();
-      timers.current.forEach((id) => window.clearTimeout(id));
     },
     [],
   );
 
-  function later(fn: () => void, ms: number) {
-    timers.current.push(window.setTimeout(fn, ms));
+  function chooseAvatar(id: AvatarId) {
+    setAvatarId(id);
+    window.localStorage.setItem(AVATAR_KEY, id);
   }
 
-  /** Response mode: voice with lip sync when available, otherwise a silent "speaking" pass sized to the text. */
-  function deliver(content: string) {
-    setSpeaking(true);
-    const spoken =
-      voiceOn &&
-      speak(
-        content,
-        {
-          onWord: () => hologram.current?.pulseWord(),
-          onEnd: () => setSpeaking(false),
-        },
-        { gender: avatar.gender, ...avatar.voice },
-      );
-    if (!spoken) later(() => setSpeaking(false), Math.min(9000, 1400 + content.length * 40));
+  function choosePersona(id: PersonaId) {
+    setPersonaId(id);
+    window.localStorage.setItem(PERSONA_KEY, id);
   }
 
-  async function replyTo(text: string) {
-    if (thinking) return;
+  function adopt(cid: string) {
+    setConvId(cid);
+    if (!initialId && window.location.pathname !== `/chat/${cid}`) window.history.replaceState(null, "", `/chat/${cid}`);
+  }
+
+  async function ask(text: string, asPersona: PersonaId = personaId, retryOf?: string) {
+    const question = text.trim();
+    if (busy || !question || load !== "ready") return;
     silence();
-    setSpeaking(false);
-    const history = turns.slice(-8).map(({ role, content }) => ({ role, content }));
-    setTurns((prev) => [...prev, { id: crypto.randomUUID(), role: "user", content: text }]);
-    setThinking(true);
-    const started = Date.now();
+    setSpeakingId(null);
+    setFailure(null);
+    const replyId = crypto.randomUUID();
+    // A retry adds only a new reply under the question already on screen.
+    setTurns((prev) => [
+      ...prev,
+      ...(retryOf ? [] : [{ id: crypto.randomUUID(), role: "user" as const, content: question, status: "complete" as const }]),
+      { id: replyId, role: "assistant", content: "", status: "streaming", persona: asPersona },
+    ]);
+    setPhase("thinking");
+    const controller = new AbortController();
+    abort.current = controller;
+    const update = (fn: (t: JarvisTurn) => JarvisTurn) => setTurns((prev) => prev.map((t) => (t.id === replyId ? fn(t) : t)));
+    let received = "";
+    let savedQuestionId = retryOf;
 
-    let content: string;
-    if (cloudAi) {
-      try {
-        const res = await askCloud({ question: text, history, persona: avatar.id, firstName });
-        content = res.answer;
-      } catch (err) {
-        const code = (err as { code?: string }).code ?? "";
-        if (NOT_CONFIGURED.has(code)) {
-          setCloudAi(false);
-          content = jarvisReply(text, firstName);
-        } else if (code === "functions/resource-exhausted") {
-          content = "You have reached today's question limit. It resets at midnight, Malaysia time.";
-        } else {
-          content = "I could not reach the AI service just now. Please check your connection and ask again.";
+    try {
+      const res = await createApiClient(firebase().functions).askAssistantStream(
+        // Unset fields are left out: the callable protocol sends `undefined` as null, which the schema rejects.
+        {
+          question,
+          persona: asPersona,
+          ...(convId ? { conversationId: convId } : {}),
+          ...(retryOf ? { retryOf } : {}),
+          ...(firstName ? { firstName } : {}),
+        },
+        { signal: controller.signal },
+      );
+      res.data.catch(() => {}); // the same failure also ends the stream loop below
+      for await (const chunk of res.stream) {
+        if (controller.signal.aborted) return;
+        if (chunk.type === "meta") {
+          adopt(chunk.conversationId);
+          savedQuestionId = chunk.userMessageId;
+        }
+        else {
+          received += chunk.text;
+          setPhase("streaming");
+          update((t) => ({ ...t, content: t.content + chunk.text }));
         }
       }
-    } else {
-      content = jarvisReply(text, firstName);
+      const out = await res.data;
+      if (controller.signal.aborted) return;
+      adopt(out.conversationId);
+      update((t) => ({ ...t, content: out.answer, status: "complete" }));
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const { message, details } = describeError(err);
+      if (details.conversationId) adopt(details.conversationId);
+      // Keep partial text and mark it failed, as the server saved it; drop an empty reply bubble.
+      if (received) update((t) => ({ ...t, status: "error" }));
+      else setTurns((prev) => prev.filter((t) => t.id !== replyId));
+      setFailure({ message, offer: details.offer, question, userMessageId: details.userMessageId ?? savedQuestionId });
+    } finally {
+      if (abort.current === controller) {
+        abort.current = null;
+        setPhase("idle");
+      }
     }
+  }
 
-    const wait = THINK_MS - (Date.now() - started);
-    if (wait > 0) await new Promise((r) => later(() => r(null), wait));
-    setTurns((prev) => [...prev, { id: crypto.randomUUID(), role: "assistant", content }]);
-    setThinking(false);
-    deliver(content);
+  function toggleSpeak(turn: JarvisTurn) {
+    if (speakingId === turn.id) {
+      silence();
+      setSpeakingId(null);
+      return;
+    }
+    const started = speak(
+      turn.content,
+      {
+        onWord: () => hologram.current?.pulseWord(),
+        onEnd: () => setSpeakingId((cur) => (cur === turn.id ? null : cur)),
+      },
+      { gender: avatar.gender, ...avatar.voice },
+    );
+    setSpeakingId(started ? turn.id : null);
   }
 
   function toggleMic() {
@@ -128,18 +233,19 @@ export function JarvisConsole({ firstName }: { firstName?: string }) {
       return;
     }
     silence();
-    setSpeaking(false);
+    setSpeakingId(null);
     setListening(true);
     stopMic.current = startListening(
       (transcript) => {
         setListening(false);
-        void replyTo(transcript);
+        void ask(transcript);
       },
       () => setListening(false),
     );
   }
 
-  const mode: HoloMode = thinking ? "thinking" : speaking ? "speaking" : listening ? "listening" : "idle";
+  const mode: HoloMode =
+    phase === "thinking" ? "thinking" : phase === "streaming" || speakingId ? "speaking" : listening ? "listening" : "idle";
   const empty = turns.length === 0;
 
   return (
@@ -148,38 +254,54 @@ export function JarvisConsole({ firstName }: { firstName?: string }) {
         ref={hologram}
         mode={mode}
         avatar={avatar}
+        assistantName={persona.name}
         onAvatarChange={chooseAvatar}
         className="h-[46vh] min-h-[320px] shrink-0 border-b border-border lg:h-auto lg:w-[48%] lg:border-b-0 lg:border-r"
       />
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         <header className="border-b border-border px-4 py-3">
-          <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
-            <JarvisStatus listening={listening} thinking={thinking} />
-            <button
-              type="button"
-              className="shrink-0 font-hud text-[10px] tracking-[0.2em] text-text-muted hover:text-text"
-              onClick={() => {
-                const next = !voiceOn;
-                setVoiceOn(next);
-                if (!next) silence();
-              }}
-              aria-pressed={voiceOn}
-            >
-              {voiceOn ? "VOICE ON" : "VOICE OFF"}
-            </button>
+          <div className="mx-auto max-w-3xl space-y-2">
+            <JarvisStatus listening={listening} thinking={busy} />
+            <div role="radiogroup" aria-label="Assistant" className="flex flex-wrap gap-1">
+              {PERSONAS.map((p) => {
+                const on = p.id === personaId;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    disabled={busy}
+                    title={p.blurb}
+                    onClick={() => choosePersona(p.id)}
+                    className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                      on ? "border-jarvis/60 bg-surface-raised text-text" : "border-border text-text-muted hover:text-text"
+                    }`}
+                  >
+                    {p.name}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </header>
 
         <div ref={log} className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 py-6">
-          {empty ? (
+          {load === "loading" ? (
+            <Spinner label="Loading conversation" />
+          ) : load === "missing" ? (
+            <Notice tone="error">This conversation does not exist or was deleted.</Notice>
+          ) : load === "error" ? (
+            <Notice tone="error">This conversation could not be loaded. Check your connection and reload the page.</Notice>
+          ) : empty ? (
             <div className="flex flex-1 flex-col justify-center">
               <h1 className="text-2xl font-bold sm:text-3xl">
                 {jarvisHeadline(firstName)}.
                 <span className="mt-1 block text-text-muted">How may I assist you?</span>
               </h1>
               <p className="mt-3 max-w-md text-sm text-text-muted">
-                Ask a question below. Choose an assistant on the left. The hologram glows gold while thinking and
+                Choose Hang Tuah, Hang Jebat or Hang Lekir above, then ask below. The hologram glows gold while thinking and
                 blue while answering. Drag it to view from any side.
               </p>
               <div className="mt-6 grid w-full gap-3 sm:grid-cols-2">
@@ -187,7 +309,7 @@ export function JarvisConsole({ firstName }: { firstName?: string }) {
                   <button
                     key={s.title}
                     type="button"
-                    onClick={() => void replyTo(s.prompt)}
+                    onClick={() => void ask(s.prompt)}
                     className="rounded-lg border border-border bg-surface p-4 text-left transition hover:border-text-muted/40 hover:bg-surface-raised"
                   >
                     <p className="text-[11px] font-medium uppercase tracking-wider text-primary-soft">{s.mode}</p>
@@ -200,20 +322,51 @@ export function JarvisConsole({ firstName }: { firstName?: string }) {
           ) : (
             <div className="space-y-5 pb-4">
               {turns.map((t) => (
-                <JarvisMessage key={t.id} role={t.role} content={t.content} />
+                <JarvisMessage
+                  key={t.id}
+                  role={t.role}
+                  content={t.content}
+                  status={t.status}
+                  name={t.persona ? personaById(t.persona).name : undefined}
+                  onSpeak={ttsOk ? () => toggleSpeak(t) : undefined}
+                  speakingNow={speakingId === t.id}
+                />
               ))}
-              {thinking && <p className="text-xs text-[#ffbf3f]/90">{avatar.name} is thinking…</p>}
+              {phase === "thinking" && <p className="text-xs text-[#ffbf3f]/90">{persona.name} is thinking…</p>}
             </div>
           )}
         </div>
 
         <div className="sticky bottom-0">
-          {!cloudAi && (
-            <p className="mx-auto max-w-3xl px-4 pb-1 text-[11px] text-text-muted">
-              AI service not configured: showing built-in sample replies.
-            </p>
+          {failure && (
+            <div className="mx-auto max-w-3xl px-4 pb-2">
+              <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm">
+                <span className="min-w-0 flex-1">{failure.message}</span>
+                {failure.offer && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      const offer = failure.offer!;
+                      choosePersona(offer);
+                      void ask(failure.question, offer, failure.userMessageId);
+                    }}
+                  >
+                    Ask {personaById(failure.offer).name}
+                  </Button>
+                )}
+              </div>
+            </div>
           )}
-          <Composer ready onSend={(t) => void replyTo(t)} listening={listening} onMic={toggleMic} micEnabled={micOk} />
+          <Composer
+            ready={load === "ready" && !busy}
+            disabledHint={busy ? `${persona.name} is answering…` : load === "loading" ? "Loading this conversation…" : "This conversation can't be continued."}
+            placeholder={`Message ${persona.name}…`}
+            onSend={(t) => void ask(t)}
+            listening={listening}
+            onMic={toggleMic}
+            micEnabled={micOk && load === "ready" && !busy}
+          />
         </div>
       </div>
     </div>

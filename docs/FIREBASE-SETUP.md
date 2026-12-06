@@ -304,7 +304,7 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 
 ## 9. Add the OpenAI key (for AI replies, not for sign-in)
 
-`askAssistant` (the hologram assistant's question → answer call) uses it now; `chatStream` will use the same secret in phase 5. Without the key, the assistant falls back to built-in sample replies. The key never goes in the repo, `.env`, or any `NEXT_PUBLIC_` variable.
+`askAssistant` (the assistant's streamed question → answer call, which also saves the conversation) uses it now. Without the key, every question returns the error "The AI service is not configured on the server yet"; there are no sample replies. The key never goes in the repo, `.env`, or any `NEXT_PUBLIC_` variable.
 
 **Local emulator:** create `apps/functions/.secret.local` (git-ignored) containing one line, `OPENAI_API_KEY=sk-...`, then restart `pnpm emulators`.
 
@@ -314,7 +314,7 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 cd firebase
 pnpm exec firebase functions:secrets:set OPENAI_API_KEY      # paste the key when asked
 ```
-The function declares the secret with `defineSecret("OPENAI_API_KEY")` and reads it at run time. Each question counts against the plan's daily `chats` limit and records tokens in `usage_records`. Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
+The function declares the secret with `defineSecret("OPENAI_API_KEY")` and reads it at run time. Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens in `usage_records`. All three assistants use the model in `MODEL_ID` (`apps/functions/src/assistant/personas.ts`); it must be listed in the plan's `allowedModels`. Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
 
 ---
 

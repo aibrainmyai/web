@@ -1,5 +1,6 @@
 /**
- * The four assistant personalities. Each one looks for a photorealistic rigged model at `modelUrl`
+ * The hologram body: a visual choice only, separate from the assistant persona (lib/personas.ts).
+ * Each body looks for a photorealistic rigged model at `modelUrl`
  * (a .glb in apps/web/public/models/avatars/). Without one, a built-in hologram figure is shown.
  *
  * A model gets the most out of the hologram when it has:
@@ -12,8 +13,8 @@ export type AvatarId = "business-female" | "business-male" | "funky-female" | "f
 
 export type AvatarConfig = {
   id: AvatarId;
-  name: string;
-  role: string;
+  /** Shown on the body picker. */
+  label: string;
   gender: "female" | "male";
   style: "business" | "funky";
   modelUrl: string;
@@ -23,8 +24,7 @@ export type AvatarConfig = {
 export const AVATARS: readonly AvatarConfig[] = [
   {
     id: "business-female",
-    name: "Mei",
-    role: "Business",
+    label: "Female · Business",
     gender: "female",
     style: "business",
     modelUrl: "/models/avatars/business-female.glb",
@@ -32,8 +32,7 @@ export const AVATARS: readonly AvatarConfig[] = [
   },
   {
     id: "business-male",
-    name: "Daniel",
-    role: "Business",
+    label: "Male · Business",
     gender: "male",
     style: "business",
     modelUrl: "/models/avatars/business-male.glb",
@@ -41,8 +40,7 @@ export const AVATARS: readonly AvatarConfig[] = [
   },
   {
     id: "funky-female",
-    name: "Zara",
-    role: "Creative",
+    label: "Female · Casual",
     gender: "female",
     style: "funky",
     modelUrl: "/models/avatars/funky-female.glb",
@@ -50,8 +48,7 @@ export const AVATARS: readonly AvatarConfig[] = [
   },
   {
     id: "funky-male",
-    name: "Kai",
-    role: "Creative",
+    label: "Male · Casual",
     gender: "male",
     style: "funky",
     modelUrl: "/models/avatars/funky-male.glb",

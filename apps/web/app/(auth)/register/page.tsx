@@ -60,7 +60,7 @@ function RegisterForm() {
   return (
     <>
       <h1 className="mb-1 text-2xl font-bold">Create your account</h1>
-      <p className="mb-6 text-sm text-text-muted">Free to start. Jarvis is your personal assistant on web and mobile.</p>
+      <p className="mb-6 text-sm text-text-muted">Free to start. MyAI is your personal assistant on web and mobile.</p>
       {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}
       <GoogleButton onError={setError} />
       <Divider />
@@ -83,7 +83,7 @@ function RegisterForm() {
               <Link href="/terms" target="_blank" className="text-primary-soft hover:underline">terms</Link>
               {" "}and{" "}
               <Link href="/privacy" target="_blank" className="text-primary-soft hover:underline">privacy notice</Link>,
-              and agree that my messages and files are processed by MYai&apos;s AI provider outside Malaysia.
+              and agree that my messages and files are processed by MyAI&apos;s AI provider outside Malaysia.
             </span>
           </label>
           {fieldErrors.acceptTerms && <p className="mt-1 text-xs text-danger">{fieldErrors.acceptTerms}</p>}
