@@ -2,26 +2,30 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { hologram, personaPalettes, type HoloState } from "@myai/design-tokens";
 import type { AvatarConfig } from "@/lib/avatars";
 
 /**
  * Three.js hologram assistant on a projection podium.
  *
- * States drive light colour and behaviour:
- *   idle / listening  soft white-blue, breathing, blinking, eye contact
- *   thinking          warm gold, thoughtful head movement, rings and particles speed up
- *   speaking          electric blue / cyan, lip sync, nodding and hand gestures, floor light waves
+ * States drive light colour and behaviour. Colours come from the selected persona's palette
+ * (design tokens, setPalette); each state is a shade of that persona's accent:
+ *   idle / listening  pale and light tones, breathing, blinking, eye contact
+ *   thinking          hue-shifted tone, thoughtful head movement, rings and particles speed up, scan rings
+ *   speaking          full accent, lip sync, nodding and hand gestures, floor light waves
  *
  * Each avatar loads a photorealistic rigged model when one is present (see lib/avatars.ts). Real models
  * keep their own PBR materials and get only a faint holographic rim and scanlines, so the face stays
  * clear. Without a model, a built-in hologram figure matching the personality is shown.
  */
 
-export type HoloMode = "idle" | "listening" | "thinking" | "speaking";
+export type HoloMode = HoloState;
 export type AvatarStatus = { id: string; kind: "model" | "builtin" };
 
 export type HoloScene = {
   setMode: (mode: HoloMode) => void;
+  /** Colours for the four states, from the selected persona's palette. */
+  setPalette: (states: Record<HoloMode, string>) => void;
   setAvatar: (avatar: AvatarConfig) => void;
   /** Call on each spoken word to drive lip sync. */
   pulseWord: () => void;
@@ -31,12 +35,14 @@ export type HoloScene = {
   dispose: () => void;
 };
 
-const MODE_COLOR: Record<HoloMode, THREE.Color> = {
-  idle: new THREE.Color("#cfe2ff"),
-  listening: new THREE.Color("#9ccfff"),
-  thinking: new THREE.Color("#ffbf3f"),
-  speaking: new THREE.Color("#1fb6ff"),
-};
+function toColors(states: Record<HoloMode, string>): Record<HoloMode, THREE.Color> {
+  return {
+    idle: new THREE.Color(states.idle),
+    listening: new THREE.Color(states.listening),
+    thinking: new THREE.Color(states.thinking),
+    speaking: new THREE.Color(states.speaking),
+  };
+}
 
 /** Works for static, skinned and morphing meshes, so the overlay follows an animated avatar. */
 const HOLO_VERT = /* glsl */ `
@@ -117,13 +123,13 @@ export function createHoloScene(
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.setClearColor(0x050607, 1);
+  renderer.setClearColor(hologram.bg, 1);
   container.appendChild(renderer.domElement);
   renderer.domElement.style.display = "block";
   renderer.domElement.style.touchAction = "none";
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x050607, 0.14);
+  scene.fog = new THREE.FogExp2(hologram.bg, 0.14);
   // Studio-style image-based lighting so photoreal skin, hair and fabric read correctly.
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -147,7 +153,8 @@ export function createHoloScene(
   controls.update();
 
   // Shared uniforms: every hologram material reads the same colour and clock.
-  const uColor = { value: MODE_COLOR.idle.clone() };
+  let modeColors = toColors(personaPalettes["hang-tuah"].states);
+  const uColor = { value: modeColors.idle.clone() };
   const uTime = { value: 0 };
   const sceneDisposables: { dispose: () => void }[] = [pmrem, envTex];
 
@@ -184,9 +191,9 @@ export function createHoloScene(
   }
 
   // Lights ---------------------------------------------------------------------------------
-  scene.add(new THREE.AmbientLight(0xb8c4d4, 0.25));
+  scene.add(new THREE.AmbientLight(hologram.ambient, 0.25));
   // Neutral key light keeps faces natural; the mode colour comes from rim, fill and podium lights.
-  const key = new THREE.DirectionalLight(0xfff6ee, 1.6);
+  const key = new THREE.DirectionalLight(hologram.key, 1.6);
   key.position.set(1.2, 2.6, 2.6);
   key.castShadow = true;
   key.shadow.mapSize.set(1024, 1024);
@@ -212,7 +219,7 @@ export function createHoloScene(
   scene.add(holoLight);
 
   // Environment ----------------------------------------------------------------------------
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x0a0c0f, metalness: 0.5, roughness: 0.5 });
+  const floorMat = new THREE.MeshStandardMaterial({ color: hologram.floor, metalness: 0.5, roughness: 0.5 });
   sceneDisposables.push(floorMat);
   const floor = new THREE.Mesh(sgeo(new THREE.CircleGeometry(12, 64)), floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -220,14 +227,14 @@ export function createHoloScene(
   floor.receiveShadow = true;
   scene.add(floor);
 
-  const grid = new THREE.GridHelper(16, 48, 0x1c2733, 0x11161c);
+  const grid = new THREE.GridHelper(16, 48, hologram.grid, hologram.gridMinor);
   grid.position.y = -0.135;
   (grid.material as THREE.Material).transparent = true;
   (grid.material as THREE.Material).opacity = 0.45;
   sceneDisposables.push(grid.geometry, grid.material as THREE.Material);
   scene.add(grid);
 
-  const panelMat = new THREE.MeshStandardMaterial({ color: 0x0d1116, metalness: 0.4, roughness: 0.6 });
+  const panelMat = new THREE.MeshStandardMaterial({ color: hologram.wall, metalness: 0.4, roughness: 0.6 });
   sceneDisposables.push(panelMat);
   const panelGeo = sgeo(new THREE.BoxGeometry(1.6, 3.2, 0.06));
   const stripGeo = sgeo(new THREE.PlaneGeometry(1.2, 0.012));
@@ -247,7 +254,7 @@ export function createHoloScene(
   // Podium ---------------------------------------------------------------------------------
   const podium = new THREE.Group();
   scene.add(podium);
-  const metal = new THREE.MeshStandardMaterial({ color: 0x14181e, metalness: 0.9, roughness: 0.25 });
+  const metal = new THREE.MeshStandardMaterial({ color: hologram.metal, metalness: 0.9, roughness: 0.25 });
   sceneDisposables.push(metal);
   const base = new THREE.Mesh(sgeo(new THREE.CylinderGeometry(0.78, 0.86, 0.14, 96)), metal);
   base.position.y = -0.07;
@@ -258,7 +265,7 @@ export function createHoloScene(
   step.receiveShadow = true;
   podium.add(step);
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x9fc2dd,
+    color: hologram.glass,
     metalness: 0,
     roughness: 0.04,
     transparent: true,
@@ -941,7 +948,7 @@ export function createHoloScene(
   let disposed = false;
   const clock = new THREE.Clock();
   const tmp = new THREE.Vector3();
-  const targetColor = MODE_COLOR.idle.clone();
+  const targetColor = modeColors.idle.clone();
 
   function ease(cur: number, target: number, k: number, dt: number) {
     return cur + (target - cur) * (1 - Math.exp(-k * dt));
@@ -1095,7 +1102,11 @@ export function createHoloScene(
       if (next === mode) return;
       mode = next;
       modeSince = clock.elapsedTime;
-      targetColor.copy(MODE_COLOR[next]);
+      targetColor.copy(modeColors[next]);
+    },
+    setPalette(states) {
+      modeColors = toColors(states);
+      targetColor.copy(modeColors[mode]);
     },
     setAvatar,
     pulseWord() {

@@ -22,7 +22,7 @@ export default function HomePage() {
         <div className="pointer-events-none absolute inset-0 jarvis-scan" aria-hidden />
         <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-16 sm:py-24 lg:grid-cols-2">
           <div className="space-y-6">
-            <p className="inline-block rounded-full border border-jarvis/40 px-3 py-1 font-hud text-[10px] font-semibold tracking-[0.28em] text-jarvis">
+            <p className="inline-block rounded-full border border-jarvis/40 px-3 py-1 font-hud text-[11px] font-semibold tracking-[0.12em] text-jarvis">
               PERSONAL ASSISTANT ONLINE
             </p>
             <h1 className="text-4xl font-extrabold leading-tight tracking-tight sm:text-6xl">
@@ -44,7 +44,7 @@ export default function HomePage() {
 
           <div className="relative mx-auto grid w-full max-w-sm place-items-center py-6">
             <JarvisCore size="lg" />
-            <p className="mt-6 font-hud text-[10px] tracking-[0.4em] text-jarvis">SYSTEMS NOMINAL</p>
+            <p className="mt-6 font-hud text-[11px] tracking-[0.16em] text-jarvis">SYSTEMS NOMINAL</p>
           </div>
         </div>
       </section>
@@ -54,7 +54,7 @@ export default function HomePage() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {quickActions.map((a) => (
             <Card key={a.title} className="transition hover:border-primary/40">
-              <p className="mb-1 font-hud text-[10px] font-semibold tracking-[0.28em] text-jarvis">{a.mode.toUpperCase()}</p>
+              <p className="mb-1 font-hud text-[11px] font-semibold tracking-[0.12em] text-jarvis">{a.mode.toUpperCase()}</p>
               <h3 className="mb-2 text-lg font-bold">{a.title}</h3>
               <p className="text-sm text-text-muted">{a.body}</p>
             </Card>

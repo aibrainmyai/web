@@ -1,22 +1,65 @@
-/* MYai design tokens for Tailwind CSS 4. Mirrors src/index.ts. */
+/* MyAI design tokens for Tailwind CSS 4. Mirrors src/index.ts: change both together. */
 @theme {
-  --color-bg: #0a0a0b;
-  --color-bg-deep: #070708;
-  --color-surface: #111113;
-  --color-surface-raised: #19191c;
-  --color-border: #27272b;
-  --color-primary: #0d7f72;
-  --color-primary-soft: #45b5a5;
-  --color-secondary: #0a675d;
-  --color-highlight: #9adcd1;
-  --color-text: #ededef;
-  --color-text-muted: #8e8e96;
-  --color-danger: #e5484d;
-  --color-success: #30a46c;
-  --color-jarvis: #8e8e96;
+  /* Surfaces: near-black with a cool blue-violet cast. Dark only. */
+  --color-bg: #07070e;
+  --color-bg-deep: #040409;
+  --color-surface: #0d0d1a;
+  --color-surface-raised: #15152a;
+  --color-border: #24243f;
+
+  /* Brand: electric blue and violet. */
+  --color-primary: #299bff;
+  --color-primary-soft: #7cc0ff;
+  --color-secondary: #7c3aed;
+  --color-secondary-soft: #b9a2ff;
+  --color-highlight: #c4b5fd;
+
+  --color-text: #ececf6;
+  --color-text-muted: #9c9cb8;
+  --color-danger: #f0525a;
+  --color-success: #34c77b;
+  /* HUD labels: a cool steel, distinct from muted body text. */
+  --color-jarvis: #a5b4d6;
+
+  /* Persona accents. Each persona has an accent, a lighter text tone and four hologram state colours. */
+  --color-tuah: #299bff;
+  --color-tuah-text: #7cc0ff;
+  --color-tuah-idle: #bfe0ff;
+  --color-tuah-listening: #7cc0ff;
+  --color-tuah-thinking: #40e0ff;
+  --color-tuah-speaking: #299bff;
+
+  --color-jebat: #8b5cf6;
+  --color-jebat-text: #b9a2ff;
+  --color-jebat-idle: #e2d9ff;
+  --color-jebat-listening: #b9a2ff;
+  --color-jebat-thinking: #f472d0;
+  --color-jebat-speaking: #8b5cf6;
+
+  --color-lekir: #f5b83d;
+  --color-lekir-text: #ffd07a;
+  --color-lekir-idle: #ffebc2;
+  --color-lekir-listening: #ffd07a;
+  --color-lekir-thinking: #ff8a3d;
+  --color-lekir-speaking: #f5b83d;
+
+  /* Hologram scene (three.js) and its panel. */
+  --color-holo-bg: #05050c;
+  --color-holo-ambient: #b8c0e0;
+  --color-holo-key: #fff6ee;
+  --color-holo-floor: #0a0a14;
+  --color-holo-grid: #1e2240;
+  --color-holo-grid-minor: #11132a;
+  --color-holo-wall: #0d0e1c;
+  --color-holo-metal: #15172a;
+  --color-holo-glass: #a9b8ff;
 
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 20px;
   --radius-xl: 28px;
+}
+
+:root {
+  --brand-gradient: linear-gradient(135deg, #299bff 0%, #7c3aed 100%);
 }
