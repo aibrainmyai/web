@@ -34,7 +34,7 @@ export function Sidebar() {
       </ButtonLink>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <p className="mb-2 px-2 font-hud text-[10px] tracking-[0.28em] text-jarvis">RECENT</p>
+        <p className="mb-2 px-2 font-hud text-[11px] tracking-[0.12em] text-jarvis">RECENT</p>
         {error && <p className="px-2 text-xs text-danger">{error}</p>}
         {items === undefined && <p className="px-2 text-xs text-text-muted">Loading…</p>}
         {items?.length === 0 && <p className="px-2 text-xs text-text-muted">No conversations yet.</p>}

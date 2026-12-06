@@ -16,12 +16,16 @@ body {
   min-height: 100dvh;
 }
 
+/* Brand treatment: electric blue to violet (tokens.css). */
 .text-brand-gradient {
-  color: var(--color-primary-soft);
+  background: var(--brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .bg-brand-gradient {
-  background: var(--color-primary);
+  background: var(--brand-gradient);
 }
 
 .glow {
@@ -58,9 +62,22 @@ body {
 }
 
 .jarvis-scan {
-  background: linear-gradient(180deg, transparent 0%, rgb(13 127 114 / 0.03) 50%, transparent 100%);
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-primary) 5%, transparent) 50%,
+    transparent 100%
+  );
   background-size: 100% 40%;
   animation: jarvis-scan-move 7s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jarvis-ring,
+  .jarvis-ring-rev,
+  .jarvis-scan {
+    animation: none;
+  }
 }
 
 @keyframes jarvis-scan-move {

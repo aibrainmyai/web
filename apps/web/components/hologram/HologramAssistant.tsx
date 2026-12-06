@@ -1,8 +1,9 @@
 "use client";
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { PersonaPalette } from "@myai/design-tokens";
 import { AVATARS, type AvatarConfig, type AvatarId } from "@/lib/avatars";
-import type { AvatarStatus, HoloMode, HoloScene } from "./holoScene";
+import type { HoloMode, HoloScene } from "./holoScene";
 
 export type { HoloMode };
 
@@ -11,11 +12,11 @@ export type HologramHandle = {
   pulseWord: () => void;
 };
 
-const MODE_LABEL: Record<HoloMode, { text: string; dot: string }> = {
-  idle: { text: "Waiting", dot: "bg-[#cfe2ff]" },
-  listening: { text: "Listening", dot: "bg-[#9ccfff] animate-pulse" },
-  thinking: { text: "Thinking", dot: "bg-[#ffbf3f] animate-pulse" },
-  speaking: { text: "Responding", dot: "bg-[#1fb6ff] animate-pulse" },
+const MODE_TEXT: Record<HoloMode, string> = {
+  idle: "Waiting",
+  listening: "Listening",
+  thinking: "Thinking",
+  speaking: "Responding",
 };
 
 const VIEWS = [
@@ -31,22 +32,27 @@ type Props = {
   avatar: AvatarConfig;
   /** Persona name shown in the status label, e.g. "Hang Tuah". */
   assistantName: string;
+  /** The persona's palette: its state colours tint the hologram and the status dot. */
+  palette: PersonaPalette;
   onAvatarChange: (id: AvatarId) => void;
   className?: string;
 };
 
-/** 3D holographic assistant. Drag or swipe to rotate 360°, scroll or pinch to zoom. */
+/**
+ * 3D holographic assistant. Drag or swipe to rotate 360°, scroll or pinch to zoom.
+ * Layout uses container queries: on a narrow panel the body picker sits in its own row under the
+ * 3D view; on a wider panel it floats on its own row under the status chip, never over it.
+ */
 export const HologramAssistant = forwardRef<HologramHandle, Props>(function HologramAssistant(
-  { mode, avatar, assistantName, onAvatarChange, className = "" },
+  { mode, avatar, assistantName, palette, onAvatarChange, className = "" },
   ref,
 ) {
   const mount = useRef<HTMLDivElement>(null);
   const holo = useRef<HoloScene | null>(null);
   const [failed, setFailed] = useState(false);
   const [spin, setSpin] = useState(false);
-  const [status, setStatus] = useState<AvatarStatus | null>(null);
-  const latest = useRef({ mode, avatar });
-  latest.current = { mode, avatar };
+  const latest = useRef({ mode, avatar, palette });
+  latest.current = { mode, avatar, palette };
 
   useImperativeHandle(ref, () => ({ pulseWord: () => holo.current?.pulseWord() }), []);
 
@@ -56,7 +62,9 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
     import("./holoScene")
       .then(({ createHoloScene }) => {
         if (cancelled || !mount.current) return;
-        const scene = createHoloScene(mount.current, setStatus);
+        // The built-in figure loads when no .glb model exists; no status note is shown for it.
+        const scene = createHoloScene(mount.current);
+        scene.setPalette(latest.current.palette.states);
         scene.setAvatar(latest.current.avatar);
         scene.setMode(latest.current.mode);
         holo.current = scene;
@@ -91,6 +99,10 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
   }, [mode]);
 
   useEffect(() => {
+    holo.current?.setPalette(palette.states);
+  }, [palette]);
+
+  useEffect(() => {
     holo.current?.setAvatar(avatar);
   }, [avatar]);
 
@@ -98,32 +110,68 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
     holo.current?.setAutoRotate(spin);
   }, [spin]);
 
-  const label = MODE_LABEL[mode];
-  const builtin = status?.id === avatar.id && status.kind === "builtin";
+  const stateText = MODE_TEXT[mode];
+  const busy = mode !== "idle";
 
   return (
-    <div className={`relative overflow-hidden bg-[#050607] ${className}`}>
-      <div
-        ref={mount}
-        className="absolute inset-0 cursor-grab active:cursor-grabbing"
-        role="img"
-        aria-label={`${assistantName}, holographic assistant, ${label.text.toLowerCase()}. Drag to rotate.`}
-      />
-      {failed && (
-        <p className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-text-muted">
-          3D view is not available in this browser.
-        </p>
-      )}
+    <div className={`@container relative flex flex-col overflow-hidden bg-holo-bg ${className}`}>
+      {/* Stage: the 3D view with the status chip and view controls on top of it. */}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={mount}
+          className="absolute inset-0 cursor-grab active:cursor-grabbing"
+          role="img"
+          aria-label={`${assistantName}, holographic assistant, ${stateText.toLowerCase()}. Drag to rotate.`}
+        />
+        {failed && (
+          <p className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-text-muted">
+            3D view is not available in this browser.
+          </p>
+        )}
 
-      <div className="pointer-events-none absolute left-4 top-4 flex items-center gap-2 rounded-md border border-white/10 bg-black/45 px-2.5 py-1.5 text-xs font-medium text-text backdrop-blur">
-        <span className={`inline-block size-1.5 rounded-full ${label.dot}`} />
-        {assistantName} · {label.text}
+        <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-md border border-white/10 bg-black/50 px-2.5 py-1.5 text-xs font-medium text-text backdrop-blur">
+          <span
+            className={`inline-block size-2 rounded-full ${busy ? "animate-pulse motion-reduce:animate-none" : ""}`}
+            style={{ backgroundColor: palette.states[mode], boxShadow: `0 0 8px ${palette.states[mode]}` }}
+          />
+          <span style={{ color: palette.text }}>{assistantName}</span>
+          <span className="text-text-muted">· {stateText}</span>
+        </div>
+
+        <div className="absolute bottom-3 left-1/2 hidden -translate-x-1/2 items-center gap-1 rounded-md border border-white/10 bg-black/50 p-1 backdrop-blur @md:flex">
+          {VIEWS.map((v) => (
+            <button
+              key={v.label}
+              type="button"
+              onClick={() => {
+                setSpin(false);
+                holo.current?.viewFrom(v.angle);
+              }}
+              className="rounded px-2.5 py-1 text-xs font-medium text-text-muted transition hover:bg-white/10 hover:text-text"
+            >
+              {v.label}
+            </button>
+          ))}
+          <span className="mx-1 h-4 w-px bg-white/10" />
+          <button
+            type="button"
+            aria-pressed={spin}
+            onClick={() => setSpin((s) => !s)}
+            className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition hover:bg-white/10 ${spin ? "text-text" : "text-text-muted"}`}
+          >
+            360° spin
+          </button>
+        </div>
       </div>
 
+      {/*
+        Body picker. Narrow panel (phone): its own row under the 3D view, so it never covers the figure or the chip.
+        Wider panel: floats on its own row under the chip; side by side with the chip when there is room.
+      */}
       <div
         role="radiogroup"
         aria-label="Hologram body"
-        className="absolute right-3 top-3 grid grid-cols-2 gap-1 rounded-md border border-white/10 bg-black/45 p-1 backdrop-blur sm:flex"
+        className="grid shrink-0 grid-cols-2 gap-1 border-t border-white/10 bg-black/60 p-1 @md:absolute @md:left-3 @md:top-14 @md:grid-cols-4 @md:rounded-md @md:border @md:bg-black/50 @md:backdrop-blur @2xl:left-auto @2xl:right-3 @2xl:top-3"
       >
         {AVATARS.map((a) => {
           const on = a.id === avatar.id;
@@ -134,7 +182,7 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
               role="radio"
               aria-checked={on}
               onClick={() => onAvatarChange(a.id)}
-              className={`whitespace-nowrap rounded px-2.5 py-1 text-left text-[11px] leading-tight transition ${
+              className={`whitespace-nowrap rounded px-2.5 py-1 text-center text-xs leading-tight transition ${
                 on ? "bg-white/12 text-text" : "text-text-muted hover:bg-white/8 hover:text-text"
               }`}
             >
@@ -142,40 +190,6 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
             </button>
           );
         })}
-      </div>
-
-      {builtin && (
-        <p
-          className="pointer-events-none absolute left-4 top-14 max-w-[60%] rounded bg-black/45 px-2 py-1 text-[10px] text-text-muted sm:top-16"
-          title={`Add a photorealistic rigged model at public${avatar.modelUrl}`}
-        >
-          Preview figure · photoreal model loads from {avatar.modelUrl}
-        </p>
-      )}
-
-      <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-md border border-white/10 bg-black/45 p-1 backdrop-blur">
-        {VIEWS.map((v) => (
-          <button
-            key={v.label}
-            type="button"
-            onClick={() => {
-              setSpin(false);
-              holo.current?.viewFrom(v.angle);
-            }}
-            className="rounded px-2.5 py-1 text-[11px] font-medium text-text-muted transition hover:bg-white/10 hover:text-text"
-          >
-            {v.label}
-          </button>
-        ))}
-        <span className="mx-1 h-4 w-px bg-white/10" />
-        <button
-          type="button"
-          aria-pressed={spin}
-          onClick={() => setSpin((s) => !s)}
-          className={`whitespace-nowrap rounded px-2.5 py-1 text-[11px] font-medium transition hover:bg-white/10 ${spin ? "text-text" : "text-text-muted"}`}
-        >
-          360° spin
-        </button>
       </div>
     </div>
   );
