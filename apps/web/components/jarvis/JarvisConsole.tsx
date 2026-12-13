@@ -21,6 +21,9 @@ import { Button, Notice, Spinner } from "@/components/ui";
 /** Stored body choice. The key predates the persona split and is kept so existing choices survive. */
 const AVATAR_KEY = "jarvis.avatar";
 const PERSONA_KEY = "myai.persona";
+/** Below lg the hologram is a short block the user can hide; the choice is remembered. */
+const HOLO_OPEN_KEY = "myai.hologram.open";
+const DESKTOP_QUERY = "(min-width: 1024px)";
 
 type Phase = "idle" | "thinking" | "streaming";
 /** `userMessageId` is the saved question, so a retry answers it without saving it a second time. */
@@ -65,6 +68,9 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
   const [failure, setFailure] = useState<Failure | null>(null);
   const [avatarId, setAvatarId] = useState<AvatarId>(DEFAULT_AVATAR);
   const [personaId, setPersonaId] = useState<PersonaId>(DEFAULT_PERSONA);
+  /** null until measured on the client, so only one hologram (one WebGL context) is ever mounted. */
+  const [desktop, setDesktop] = useState<boolean | null>(null);
+  const [holoOpen, setHoloOpen] = useState(true);
   const stopMic = useRef<(() => void) | null>(null);
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -78,7 +84,19 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     setTtsOk(synthesisSupported());
     setAvatarId(avatarById(window.localStorage.getItem(AVATAR_KEY)).id);
     setPersonaId(personaById(window.localStorage.getItem(PERSONA_KEY)).id);
+    setHoloOpen(window.localStorage.getItem(HOLO_OPEN_KEY) !== "false");
+    const mq = window.matchMedia(DESKTOP_QUERY);
+    const update = () => setDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
   }, []);
+
+  function toggleHologram() {
+    const next = !holoOpen;
+    setHoloOpen(next);
+    window.localStorage.setItem(HOLO_OPEN_KEY, String(next));
+  }
 
   // Load a saved thread once. New turns are then added locally as they stream.
   useEffect(() => {
@@ -248,46 +266,73 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     phase === "thinking" ? "thinking" : phase === "streaming" || speakingId ? "speaking" : listening ? "listening" : "idle";
   const empty = turns.length === 0;
 
+  const palette = persona.palette;
+  const hologramPanel = (className: string) => (
+    <HologramAssistant
+      ref={hologram}
+      mode={mode}
+      avatar={avatar}
+      assistantName={persona.name}
+      palette={palette}
+      onAvatarChange={chooseAvatar}
+      className={className}
+    />
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-      <HologramAssistant
-        ref={hologram}
-        mode={mode}
-        avatar={avatar}
-        assistantName={persona.name}
-        onAvatarChange={chooseAvatar}
-        className="h-[46vh] min-h-[320px] shrink-0 border-b border-border lg:h-auto lg:w-[48%] lg:border-b-0 lg:border-r"
-      />
+      {desktop === true && hologramPanel("w-[48%] shrink-0 border-r border-border")}
 
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <header className="border-b border-border px-4 py-3">
+        <header className="shrink-0 border-b border-border px-4 py-3">
           <div className="mx-auto max-w-3xl space-y-2">
-            <JarvisStatus listening={listening} thinking={busy} />
-            <div role="radiogroup" aria-label="Assistant" className="flex flex-wrap gap-1">
-              {PERSONAS.map((p) => {
-                const on = p.id === personaId;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    disabled={busy}
-                    title={p.blurb}
-                    onClick={() => choosePersona(p.id)}
-                    className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
-                      on ? "border-jarvis/60 bg-surface-raised text-text" : "border-border text-text-muted hover:text-text"
-                    }`}
-                  >
-                    {p.name}
-                  </button>
-                );
-              })}
+            <JarvisStatus listening={listening} thinking={busy} accent={palette.accent} />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="radiogroup" aria-label="Assistant" className="flex flex-wrap gap-1">
+                {PERSONAS.map((p) => {
+                  const on = p.id === personaId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      disabled={busy}
+                      title={p.blurb}
+                      onClick={() => choosePersona(p.id)}
+                      className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                        on ? "bg-surface-raised" : "border-border text-text-muted hover:text-text"
+                      }`}
+                      style={on ? { borderColor: p.palette.accent, color: p.palette.text } : undefined}
+                    >
+                      <span className="inline-block size-1.5 rounded-full" style={{ backgroundColor: p.palette.accent }} aria-hidden />
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
+              {desktop === false && (
+                <button
+                  type="button"
+                  onClick={toggleHologram}
+                  aria-expanded={holoOpen}
+                  aria-controls="mobile-hologram"
+                  className="rounded-md px-2 py-1 text-xs font-medium text-text-muted hover:bg-surface-raised hover:text-text"
+                >
+                  {holoOpen ? "Hide hologram" : "Show hologram"}
+                </button>
+              )}
             </div>
           </div>
         </header>
 
-        <div ref={log} className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 py-6">
+        {desktop === false && holoOpen && (
+          <div id="mobile-hologram" className="shrink-0">
+            {hologramPanel("h-[28vh] min-h-[180px] border-b border-border")}
+          </div>
+        )}
+
+        <div ref={log} className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 py-6">
           {load === "loading" ? (
             <Spinner label="Loading conversation" />
           ) : load === "missing" ? (
@@ -301,8 +346,8 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
                 <span className="mt-1 block text-text-muted">How may I assist you?</span>
               </h1>
               <p className="mt-3 max-w-md text-sm text-text-muted">
-                Choose Hang Tuah, Hang Jebat or Hang Lekir above, then ask below. The hologram glows gold while thinking and
-                blue while answering. Drag it to view from any side.
+                Choose Hang Tuah, Hang Jebat or Hang Lekir above, then ask below. The hologram takes the colour of the
+                assistant you choose and changes tone while it thinks and answers. Drag it to view from any side.
               </p>
               <div className="mt-6 grid w-full gap-3 sm:grid-cols-2">
                 {jarvisStarters.map((s) => (
@@ -328,16 +373,21 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
                   content={t.content}
                   status={t.status}
                   name={t.persona ? personaById(t.persona).name : undefined}
+                  nameColor={t.persona ? personaById(t.persona).palette.text : undefined}
                   onSpeak={ttsOk ? () => toggleSpeak(t) : undefined}
                   speakingNow={speakingId === t.id}
                 />
               ))}
-              {phase === "thinking" && <p className="text-xs text-[#ffbf3f]/90">{persona.name} is thinking…</p>}
+              {phase === "thinking" && (
+                <p className="text-xs" style={{ color: palette.states.thinking }}>
+                  {persona.name} is thinking…
+                </p>
+              )}
             </div>
           )}
         </div>
 
-        <div className="sticky bottom-0">
+        <div className="shrink-0">
           {failure && (
             <div className="mx-auto max-w-3xl px-4 pb-2">
               <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm">
