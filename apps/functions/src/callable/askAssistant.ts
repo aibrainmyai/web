@@ -6,7 +6,7 @@ import { REGION } from "../core/firebase.js";
 import { plansRepo } from "../core/repositories/plans.js";
 import { usageRepo } from "../core/repositories/usage.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
-import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, MODEL_ID, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
+import { AI_BASE_URL, DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, MODEL_ID, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
 import { readSseData } from "../assistant/sse.js";
 
 /**
@@ -151,7 +151,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const saveTokens = () => (tokensIn || tokensOut ? usageRepo.addTokens(uid, tokensIn, tokensOut).catch(() => {}) : undefined);
 
     try {
-      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      const res = await fetch(`${AI_BASE_URL}/chat/completions`, {
         method: "POST",
         headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
         body: JSON.stringify({
