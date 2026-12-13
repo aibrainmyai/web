@@ -21,6 +21,8 @@ import { Button, Notice, Spinner } from "@/components/ui";
 /** Stored body choice. The key predates the persona split and is kept so existing choices survive. */
 const AVATAR_KEY = "jarvis.avatar";
 const PERSONA_KEY = "myai.persona";
+/** A finished answer is read aloud automatically after this delay. */
+const AUTO_READ_DELAY_MS = 3000;
 
 type Phase = "idle" | "thinking" | "streaming";
 /** `userMessageId` is the saved question, so a retry answers it without saving it a second time. */
@@ -67,6 +69,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
   const [personaId, setPersonaId] = useState<PersonaId>(DEFAULT_PERSONA);
   const stopMic = useRef<(() => void) | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const autoRead = useRef<number | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const hologram = useRef<HologramHandle>(null);
   const avatar = avatarById(avatarId);
@@ -105,6 +108,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     if (initialId || pathname !== "/chat" || !convId) return;
     abort.current?.abort();
     abort.current = null;
+    cancelAutoRead();
     silence();
     setConvId(null);
     setTurns([]);
@@ -123,10 +127,16 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     () => () => {
       stopMic.current?.();
       abort.current?.abort();
+      cancelAutoRead();
       silence();
     },
     [],
   );
+
+  function cancelAutoRead() {
+    if (autoRead.current !== null) window.clearTimeout(autoRead.current);
+    autoRead.current = null;
+  }
 
   function chooseAvatar(id: AvatarId) {
     setAvatarId(id);
@@ -146,6 +156,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
   async function ask(text: string, asPersona: PersonaId = personaId, retryOf?: string) {
     const question = text.trim();
     if (busy || !question || load !== "ready") return;
+    cancelAutoRead();
     silence();
     setSpeakingId(null);
     setFailure(null);
@@ -192,6 +203,13 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       if (controller.signal.aborted) return;
       adopt(out.conversationId);
       update((t) => ({ ...t, content: out.answer, status: "complete" }));
+      // Read the finished answer aloud once it has been on screen for a moment.
+      if (synthesisSupported() && out.answer.trim()) {
+        autoRead.current = window.setTimeout(() => {
+          autoRead.current = null;
+          startSpeaking(replyId, out.answer);
+        }, AUTO_READ_DELAY_MS);
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       const { message, details } = describeError(err);
@@ -208,21 +226,26 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     }
   }
 
+  function startSpeaking(id: string, text: string) {
+    const started = speak(
+      text,
+      {
+        onWord: () => hologram.current?.pulseWord(),
+        onEnd: () => setSpeakingId((cur) => (cur === id ? null : cur)),
+      },
+      { gender: avatar.gender, ...avatar.voice },
+    );
+    setSpeakingId(started ? id : null);
+  }
+
   function toggleSpeak(turn: JarvisTurn) {
+    cancelAutoRead();
     if (speakingId === turn.id) {
       silence();
       setSpeakingId(null);
       return;
     }
-    const started = speak(
-      turn.content,
-      {
-        onWord: () => hologram.current?.pulseWord(),
-        onEnd: () => setSpeakingId((cur) => (cur === turn.id ? null : cur)),
-      },
-      { gender: avatar.gender, ...avatar.voice },
-    );
-    setSpeakingId(started ? turn.id : null);
+    startSpeaking(turn.id, turn.content);
   }
 
   function toggleMic() {
@@ -232,6 +255,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       setListening(false);
       return;
     }
+    cancelAutoRead();
     silence();
     setSpeakingId(null);
     setListening(true);
