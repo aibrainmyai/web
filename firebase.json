@@ -1,9 +1,9 @@
 {
-  "firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json" },
-  "storage": { "rules": "storage.rules" },
+  "firestore": { "rules": "firebase/firestore.rules", "indexes": "firebase/firestore.indexes.json" },
+  "storage": { "rules": "firebase/storage.rules" },
   "functions": [
     {
-      "source": "../apps/functions",
+      "source": "apps/functions",
       "codebase": "default",
       "runtime": "nodejs24",
       "predeploy": ["pnpm --filter @myai/functions build"]
