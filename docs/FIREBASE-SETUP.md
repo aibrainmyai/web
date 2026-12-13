@@ -317,7 +317,7 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 cd firebase
 pnpm exec firebase functions:secrets:set OPENAI_API_KEY      # paste the key when asked
 ```
-The function declares the secret with `defineSecret("OPENAI_API_KEY")` and reads it at run time. Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens in `usage_records`. All three assistants use the model in `MODEL_ID` (`apps/functions/src/assistant/personas.ts`); it must be listed in the plan's `allowedModels`, so seed the plans in the cloud project too (`apps/functions/scripts/seed-plans.mjs`, `--confirm` form); without a plan document every question fails with "not enabled for your plan". Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
+The function declares two secrets, `OPENAI_API_KEY` and `GROQ_API_KEY`, and both must exist before `firebase deploy --only functions` works. It uses Groq when `GROQ_API_KEY` holds a key, otherwise OpenAI; a secret you do not use holds the placeholder `not-configured` (for example `printf %s not-configured | firebase functions:secrets:set OPENAI_API_KEY --data-file -`). Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens in `usage_records`. All three assistants use the chosen provider's model from `MODEL_IDS` (`apps/functions/src/assistant/provider.ts`: `openai/gpt-oss-120b` on Groq, `gpt-5.4-nano` on OpenAI); it must be listed in the plan's `allowedModels`, so seed the plans in the cloud project too (`apps/functions/scripts/seed-plans.mjs`, `--confirm` form); without a plan document every question fails with "not enabled for your plan". Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
 
 ---
 
@@ -392,7 +392,7 @@ Tick these in order. Stop at the first failure.
 - [ ] Rules and indexes deployed; Rules tab shows deny-by-default; indexes show "Enabled"
 - [ ] `bootstrapAccount` and `askAssistant` visible in Console → Functions, region asia-southeast1
 - [ ] `OPENAI_API_KEY` set with `functions:secrets:set`; `plans/free` and `plans/pro` seeded
-- [ ] Ask one question on /chat → the answer streams and the conversation appears in the sidebar (this is also the live check of `MODEL_ID`)
+- [ ] Ask one question on /chat → the answer streams and the conversation appears in the sidebar (this is also the live check of the model in `MODEL_IDS`)
 - [ ] Register on http://localhost:3000 → a user appears in Authentication **and** `users/<uid>` appears in Firestore
 - [ ] Consent screen appears, you accept, `users/<uid>/consents/…` is written
 - [ ] Settings page: change language → the document updates (this proves the rules allow `updatedAt == request.time`)
@@ -417,8 +417,8 @@ Tick these in order. Stop at the first failure.
 | Deploy: "Billing account required" | Project is on Spark | Section 3, step 2 |
 | `ERR_PNPM_IGNORED_BUILDS` | Problem B | Section 2 |
 | "The AI service is not configured on the server yet" | `OPENAI_API_KEY` not set, or set after the last functions deploy | Section 9, then redeploy functions |
-| "The assistant model … is not enabled for your plan" | Plan documents not seeded, or `MODEL_ID` missing from `allowedModels` | Seed the plans (section 9) |
-| "The AI service does not offer the model gpt-5.4-nano" | OpenAI rejected `MODEL_ID` | Set `MODEL_ID` to `gpt-5-nano` in `apps/functions/src/assistant/personas.ts`, add it to `allowedModels`, redeploy |
+| "The assistant model … is not enabled for your plan" | Plan documents not seeded, or the provider's model from `MODEL_IDS` missing from `allowedModels` | Seed the plans (section 9) |
+| "The AI service does not offer the model …" | The provider rejected its model in `MODEL_IDS` | For OpenAI, set `MODEL_IDS.openai` to `gpt-5-nano` in `apps/functions/src/assistant/provider.ts`; for Groq, pick a current id from `GET https://api.groq.com/openai/v1/models`. Add it to `allowedModels`, redeploy |
 | Works locally, `auth/network-request-failed` after deploy | Left `NEXT_PUBLIC_USE_EMULATORS=true` in the host's environment | Set it to `false` and redeploy |
 
 ---

@@ -1,13 +1,7 @@
 /**
- * The three MyAI assistants. All three use the same provider, account and model (MODEL_ID);
- * only the system prompt differs. There is no fallback model: if MODEL_ID fails, the call fails.
+ * The three MyAI assistants. All three use the same provider, account and model (see provider.ts);
+ * only the system prompt differs. There is no fallback model: if that model fails, the call fails.
  */
-
-/**
- * The one model every persona uses. Must also be in the plan's allowedModels (plans/{planId}).
- * Not yet confirmed with a live call: try gpt-5.4-nano first, then gpt-5-nano, and update the seed to match.
- */
-export const MODEL_ID = "gpt-5.4-nano";
 
 /** Cost guard on one answer. Not a word limit: reasoning tokens count towards it too. */
 export const MAX_OUTPUT_TOKENS = 8192;
