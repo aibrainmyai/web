@@ -43,7 +43,7 @@ export function firebase(): FirebaseServices {
   const storage = getStorage(app);
 
   if (process.env.NEXT_PUBLIC_USE_EMULATORS === "true") {
-    // Ports match firebase/firebase.json.
+    // Ports match firebase.json (repo root).
     connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
     connectFirestoreEmulator(db, "127.0.0.1", 8080);
     connectFunctionsEmulator(functions, "127.0.0.1", 5001);

@@ -9,8 +9,8 @@
     "dev": "turbo run dev --filter=@myai/web",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "emulators": "firebase --config firebase/firebase.json emulators:start --project demo-myai",
-    "test:rules": "firebase --config firebase/firebase.json emulators:exec --only firestore,storage --project demo-myai \"node --test firebase/tests/*.test.mjs\"",
+    "emulators": "firebase emulators:start --project demo-myai",
+    "test:rules": "firebase emulators:exec --only firestore,storage --project demo-myai \"node --test firebase/tests/*.test.mjs\"",
     "seed:emulator": "pnpm --filter @myai/functions seed --emulator"
   },
   "devDependencies": {

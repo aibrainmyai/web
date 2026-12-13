@@ -119,7 +119,7 @@ export function firebase(): FirebaseServices {
   return (g.__myaiFirebase = { app, auth, db, functions, storage });
 }
 ```
-Ports 9099 / 8080 / 5001 / 9199 are the ones already set in `firebase/firebase.json`.
+Ports 9099 / 8080 / 5001 / 9199 are the ones already set in `firebase.json` (repo root).
 
 What the other four files must provide (taken from how the pages use them):
 
@@ -148,7 +148,7 @@ Commit it. (`onlyBuiltDependencies`, the older setting name, did **not** work on
 
 ## 3. Create the Firebase projects (console, about 20 minutes)
 
-You need two real projects plus the local emulator. The repo's `firebase/.firebaserc` already has the aliases:
+You need two real projects plus the local emulator. The repo's `.firebaserc` (repo root) already has the aliases:
 
 ```json
 { "projects": { "default": "demo-myai", "dev": "myai-dev", "prod": "myai-prod" } }
@@ -176,7 +176,7 @@ Console → **Build → Storage → Get started** → same location, asia-southe
 **Step 5. Repeat for production**
 Same steps with `MYai` (prod): own project ID, own Blaze plan, own budget, Singapore. Keep dev and prod fully separate.
 
-**Step 6. Put your real project IDs in the repo.** Edit `firebase/.firebaserc`:
+**Step 6. Put your real project IDs in the repo.** Edit `.firebaserc` (repo root):
 ```json
 { "projects": { "default": "demo-myai", "dev": "<your-dev-project-id>", "prod": "<your-prod-project-id>" } }
 ```
@@ -239,10 +239,9 @@ pnpm exec firebase login           # opens a browser; sign in with the Google ac
 pnpm exec firebase projects:list   # your dev and prod IDs should appear
 ```
 
-Run Firebase commands **from the `firebase/` folder**. That is where `firebase.json` and `.firebaserc` live, and the paths inside (`../apps/functions`) are written relative to it:
+Run Firebase commands **from the repo root**. That is where `firebase.json` and `.firebaserc` live; the rules stay in `firebase/` and the functions in `apps/functions`, and the paths in `firebase.json` point there. (They used to live in `firebase/`, but the Firebase CLI refuses a functions `source` outside the folder that holds `firebase.json`, so `deploy --only functions` failed from there.)
 
 ```bash
-cd firebase
 pnpm exec firebase use dev                                  # alias from .firebaserc
 pnpm exec firebase deploy --only firestore:rules,firestore:indexes,storage
 ```
@@ -250,7 +249,7 @@ This publishes `firestore.rules`, `firestore.indexes.json` and `storage.rules`. 
 
 To confirm the rules are live: Console → Firestore → **Rules** tab should show "deny by default" and the `users/{uid}` block.
 
-(The root script `pnpm emulators` uses `--config firebase/firebase.json` from the repo root. I did not run the emulators in my sandbox because the Firestore emulator needs Java, so treat the local-emulator steps below as untested by me.)
+(The root scripts `pnpm emulators` and `pnpm test:rules` use the same root `firebase.json`. The Firestore emulator needs Java.)
 
 ---
 
@@ -276,11 +275,11 @@ Things to know:
 
 **What is in the repo:** two functions, `bootstrapAccount` (creates the profile) and `askAssistant` (streams answers and saves conversations; needs the section 9 secret). TypeScript, ESM, Node 24 (`engines.node = "24"`, `firebase.json` runtime `nodejs24`), region asia-southeast1.
 
-**Step 1. Build step before deploy (already in the repo).** `firebase/firebase.json` has this functions entry:
+**Step 1. Build step before deploy (already in the repo).** `firebase.json` (repo root) has this functions entry:
 ```json
 "functions": [
   {
-    "source": "../apps/functions",
+    "source": "apps/functions",
     "codebase": "default",
     "runtime": "nodejs24",
     "predeploy": ["pnpm --filter @myai/functions build"]
@@ -291,9 +290,8 @@ Predeploy hooks run in the project folder; if the command cannot find pnpm or th
 
 **Step 2. Check the runtime is available.** Node 24 for 2nd-gen functions is recent. If the deploy says the runtime is unsupported, drop both `engines.node` and `runtime` to 22 (the repo's root engine requirement is `>=22`, so this is safe). I could not test a live deploy, so this is the first thing to try if it fails.
 
-**Step 3. Deploy**
+**Step 3. Deploy** (from the repo root)
 ```bash
-cd firebase
 pnpm exec firebase use dev
 pnpm exec firebase deploy --only functions
 ```
@@ -314,7 +312,6 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 **Cloud project:**
 
 ```bash
-cd firebase
 pnpm exec firebase functions:secrets:set OPENAI_API_KEY      # paste the key when asked
 ```
 The function declares the secret with `defineSecret("OPENAI_API_KEY")` and reads it at run time. Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens in `usage_records`. All three assistants use the model in `MODEL_ID` (`apps/functions/src/assistant/personas.ts`); it must be listed in the plan's `allowedModels`, so seed the plans in the cloud project too (`apps/functions/scripts/seed-plans.mjs`, `--confirm` form); without a plan document every question fails with "not enabled for your plan". Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
@@ -386,7 +383,7 @@ Tick these in order. Stop at the first failure.
 - [ ] Fresh clone: `pnpm --filter @myai/web typecheck` has 0 errors (Section 1)
 - [ ] `pnpm --filter @myai/functions build` creates `apps/functions/lib/index.js`
 - [ ] Dev project: Blaze on, budget alert set, Firestore + Storage in Singapore
-- [ ] `firebase/.firebaserc` has your real dev and prod IDs
+- [ ] `.firebaserc` (repo root) has your real dev and prod IDs
 - [ ] `apps/web/.env.local` has the five real values; no `.env.local` shows in `git status`
 - [ ] Email/Password and Google enabled; `localhost` authorized
 - [ ] Rules and indexes deployed; Rules tab shows deny-by-default; indexes show "Enabled"
