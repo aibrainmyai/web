@@ -151,7 +151,8 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let tokensIn = 0;
     let tokensOut = 0;
     let finish: FinishReason | null = null;
-    const saveTokens = () => (tokensIn || tokensOut ? usageRepo.addTokens(uid, tokensIn, tokensOut).catch(() => {}) : undefined);
+    // Once per provider call, failed or not: tokens per model, cost only from verified pricing (else null).
+    const saveTokens = () => usageRepo.recordModelUsage(uid, route.model, tokensIn, tokensOut).catch(() => {});
 
     const adapter = adapterFor(route.provider, route.apiKey);
 

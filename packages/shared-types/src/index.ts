@@ -91,7 +91,24 @@ export interface UsageRecord {
   searches: number;
   tokensIn: number;
   tokensOut: number;
-  costUsd: number;
+  /**
+   * USD from verified pricing only. null = unavailable (some usage that day has no verified pricing).
+   * Records from before Milestone 2 hold 0 because cost was not computed then.
+   */
+  costUsd: number | null;
+  /** Per model, keyed "<provider>__<model id with unsafe characters as _>". Absent before Milestone 2. */
+  byModel?: Record<string, UsageByModel>;
+}
+
+export interface UsageByModel {
+  provider: string;
+  modelId: string;
+  /** Provider calls, including failed ones. */
+  requests: number;
+  tokensIn: number;
+  tokensOut: number;
+  /** null when the model has no verified pricing. */
+  costUsd: number | null;
 }
 
 /** system_settings/public */
