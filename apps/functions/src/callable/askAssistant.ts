@@ -1,5 +1,4 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { defineSecret } from "firebase-functions/params";
 import { logger } from "firebase-functions";
 import { z } from "zod";
 import { REGION } from "../core/firebase.js";
@@ -8,6 +7,7 @@ import { usageRepo } from "../core/repositories/usage.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
 import { resolveRoute } from "../ai/registry.js";
+import { PROVIDER_SECRETS, providerKeys } from "../ai/secrets.js";
 import { aiConfigRepo } from "../core/repositories/aiConfig.js";
 import { providerHealthRepo, type HealthOutcome } from "../core/repositories/providerHealth.js";
 import { adapterFor } from "../ai/providers/index.js";
@@ -28,8 +28,6 @@ import { classifyFailure, failureMessage, PARTIAL_MESSAGE, REFUSED_MESSAGE } fro
  * - Message text is never logged (PLAN section 14).
  */
 
-const OPENAI_API_KEY = defineSecret("OPENAI_API_KEY");
-const GROQ_API_KEY = defineSecret("GROQ_API_KEY");
 const HISTORY_TURNS = 8;
 
 // Mirrors askAssistantInput in packages/shared-schemas.
@@ -58,7 +56,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
   {
     region: REGION,
     // Both secrets must exist for a deploy; an unused one holds the UNSET_SECRET placeholder.
-    secrets: [OPENAI_API_KEY, GROQ_API_KEY],
+    secrets: PROVIDER_SECRETS,
     timeoutSeconds: 180,
     // App Check enforcement is switched on in phase 4 after a monitoring period (PLAN section 6).
     enforceAppCheck: false,
@@ -71,7 +69,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const persona = parsed.data.persona ?? DEFAULT_PERSONA;
     // ai_config/assignments: null (on hold) means the default route; a bad assignment fails, never falls back.
     const assignment = await aiConfigRepo.assignmentFor(persona);
-    const resolved = resolveRoute(assignment, { groq: GROQ_API_KEY.value(), openai: OPENAI_API_KEY.value() });
+    const resolved = resolveRoute(assignment, providerKeys());
     if ("error" in resolved) {
       if (resolved.error.reason === "not_configured") {
         throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.", { kind: "not_configured" });

@@ -112,3 +112,22 @@ export type AskAssistantErrorDetails = {
   upstreamStatus?: number;
   upstreamCode?: string;
 };
+
+/** getAssistantModels output (mirrors apps/functions/src/ai/modelInfo.ts). Read-only in Milestone 2. */
+export type AssistantModelInfo = {
+  persona: string;
+  /** False when nothing can answer for this persona right now (see `problem`). */
+  available: boolean;
+  provider: "openai" | "groq" | "anthropic" | "xai" | "mock" | null;
+  providerName: string | null;
+  modelId: string | null;
+  /** "verified": tested with a real account; "unverified": not yet tested. */
+  status: "verified" | "unverified" | "disabled" | null;
+  /** Development and testing only; never offered to production users. */
+  devOnly: boolean;
+  /** The local mock provider (emulator only); its answers start with [MOCK]. */
+  mock: boolean;
+  allowedByPlan: boolean;
+  problem: "not_configured" | "assignment_invalid" | "not_in_plan" | null;
+};
+export type GetAssistantModelsOutput = { models: AssistantModelInfo[] };

@@ -5,6 +5,7 @@ import type {
   AskAssistantOutput,
   BootstrapAccountInput,
   BootstrapAccountOutput,
+  GetAssistantModelsOutput,
 } from "@myai/shared-schemas";
 
 /**
@@ -28,6 +29,12 @@ export function createApiClient(functions: Functions) {
         timeout: 190_000,
       });
       return call.stream(input, options);
+    },
+    /** Read-only: the provider and model behind each persona right now. */
+    async getAssistantModels(): Promise<GetAssistantModelsOutput> {
+      const call = httpsCallable<Record<string, never>, GetAssistantModelsOutput>(functions, "getAssistantModels");
+      const res = await call({});
+      return res.data;
     },
   };
 }
