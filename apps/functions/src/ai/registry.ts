@@ -1,4 +1,5 @@
 import type { ProviderName } from "./types.js";
+import { MOCK_MODEL_ID } from "./providers/mock.js";
 
 /**
  * Model registry and route selection for askAssistant.
@@ -12,6 +13,8 @@ import type { ProviderName } from "./types.js";
  * - Groq is development-only. It is allowed only on the projects in GROQ_ALLOWED_PROJECTS, or in the
  *   emulator on a demo- project, whatever keys are configured.
  * - Anthropic and xAI have adapters but no models yet: no model id has been tested with a real account.
+ * - The mock provider answers only in the local emulator on a demo- project, and only when
+ *   AI_PROVIDER_OVERRIDE=mock is set (apps/functions/.env.local, which is gitignored).
  */
 
 export type ModelStatus = "unverified" | "verified" | "disabled";
@@ -20,7 +23,7 @@ export type RealProvider = Exclude<ProviderName, "mock">;
 export type ModelEntry = {
   /** Registry key, "<provider>:<model id>", stored in assignments. */
   key: string;
-  provider: RealProvider;
+  provider: ProviderName;
   /** The id sent to the provider's API, and checked against the plan's allowedModels. */
   modelId: string;
   status: ModelStatus;
@@ -74,6 +77,18 @@ export const MODELS: readonly ModelEntry[] = [
   }),
 ];
 
+/** The local mock. Not in MODELS, so no assignment can name it. */
+export const MOCK_MODEL: ModelEntry = entry({
+  provider: "mock",
+  modelId: MOCK_MODEL_ID,
+  status: "verified",
+  devOnly: true,
+  verification: "Local stub with no network calls; covered by the functions tests.",
+  pricing: null,
+  capabilities: null,
+  notes: "Emulator only. Every answer starts with [MOCK].",
+});
+
 export function findModel(key: string): ModelEntry | null {
   return MODELS.find((m) => m.key === key) ?? null;
 }
@@ -120,6 +135,11 @@ export function groqAllowed(env: Env = process.env): boolean {
   return isLocalEmulator(env) || (project !== null && GROQ_ALLOWED_PROJECTS.includes(project));
 }
 
+/** The mock answers instead of every real provider, only in the demo emulator and only when switched on. */
+export function mockEnabled(env: Env = process.env): boolean {
+  return isLocalEmulator(env) && env.AI_PROVIDER_OVERRIDE === "mock";
+}
+
 /** Whether this model may run in this environment at all (dev-only models need the Groq gate). */
 export function allowedHere(model: ModelEntry, env: Env = process.env): boolean {
   if (!model.devOnly) return true;
@@ -131,11 +151,11 @@ export function allowedHere(model: ModelEntry, env: Env = process.env): boolean 
 export type ProviderKeys = Partial<Record<RealProvider, string>>;
 
 export type Route = {
-  provider: RealProvider;
+  provider: ProviderName;
   modelId: string;
   model: ModelEntry;
   apiKey: string;
-  source: "default" | "assignment";
+  source: "default" | "assignment" | "mock";
 };
 
 export type RouteError =
@@ -151,19 +171,23 @@ export type RouteError =
  * - With no assignment: Groq when it is allowed here and has a key, otherwise OpenAI's Milestone 1
  *   model, otherwise "not configured". This choice is made before the call; a failed call is not retried
  *   on another provider.
+ * - In the demo emulator with AI_PROVIDER_OVERRIDE=mock, the mock answers every question.
  */
 export function resolveRoute(
   assignment: string | null,
   keys: ProviderKeys,
   env: Env = process.env,
 ): { route: Route } | { error: RouteError } {
+  if (mockEnabled(env)) {
+    return { route: { provider: "mock", modelId: MOCK_MODEL.modelId, model: MOCK_MODEL, apiKey: "", source: "mock" } };
+  }
   if (assignment !== null) {
     const bad = (detail: string) => ({ error: { reason: "assignment_invalid" as const, detail, assignment } });
     const model = findModel(assignment);
     if (!model) return bad("not in the model registry");
     if (model.status !== "verified") return bad(`model status is ${model.status}`);
     if (!allowedHere(model, env)) return bad("model is development-only");
-    const apiKey = usableKey(keys[model.provider]);
+    const apiKey = model.provider === "mock" ? null : usableKey(keys[model.provider]);
     if (!apiKey) return bad(`no ${model.provider} key on the server`);
     return { route: { provider: model.provider, modelId: model.modelId, model, apiKey, source: "assignment" } };
   }
@@ -171,7 +195,7 @@ export function resolveRoute(
   for (const key of [DEFAULT_MODELS.groq, DEFAULT_MODELS.openai]) {
     const model = findModel(key)!;
     if (model.status === "disabled" || !allowedHere(model, env)) continue;
-    const apiKey = usableKey(keys[model.provider]);
+    const apiKey = model.provider === "mock" ? null : usableKey(keys[model.provider]);
     if (apiKey) return { route: { provider: model.provider, modelId: model.modelId, model, apiKey, source: "default" } };
   }
   return { error: { reason: "not_configured", detail: "no usable provider key" } };

@@ -102,3 +102,64 @@ test("assignments: only verified models; a bad assignment is an error, never a f
 test("adapterFor returns the named provider's adapter", () => {
   for (const p of ["openai", "groq", "anthropic", "xai"]) assert.equal(adapterFor(p, "k").name, p);
 });
+
+// ---- Stage 6: mock provider ----
+import { MOCK_MODEL, mockEnabled } from "../lib/ai/registry.js";
+import { createMockAdapter } from "../lib/ai/providers/mock.js";
+import { ProviderHttpError, ProviderStreamError } from "../lib/ai/types.js";
+
+const MOCK_ENV = { ...EMU, AI_PROVIDER_OVERRIDE: "mock" };
+
+test("mock: only in the demo emulator with the override set", () => {
+  assert.equal(mockEnabled(MOCK_ENV), true);
+  assert.equal(mockEnabled(EMU), false, "override not set");
+  assert.equal(mockEnabled({ ...DEV, AI_PROVIDER_OVERRIDE: "mock" }), false);
+  assert.equal(mockEnabled({ ...DEV, FUNCTIONS_EMULATOR: "true", AI_PROVIDER_OVERRIDE: "mock" }), false, "emulator on a real project");
+  assert.equal(mockEnabled({ ...PROD, AI_PROVIDER_OVERRIDE: "mock" }), false);
+  assert.equal(findModel(MOCK_MODEL.key), null, "the mock cannot be assigned");
+
+  const { route } = resolveRoute(null, {}, MOCK_ENV);
+  assert.equal(route.provider, "mock");
+  assert.equal(route.modelId, "mock");
+  assert.equal(route.source, "mock");
+  assert.equal(resolveRoute(null, KEYS, { ...PROD, AI_PROVIDER_OVERRIDE: "mock" }).route.provider, "openai");
+  assert.equal(adapterFor("mock", "").name, "mock");
+});
+
+const mockReq = (question) => ({
+  model: "mock",
+  system: "S",
+  messages: [{ role: "user", content: question }],
+  maxOutputTokens: 100,
+  signal: AbortSignal.timeout(5000),
+});
+async function run(question) {
+  const out = [];
+  for await (const e of createMockAdapter().stream(mockReq(question))) out.push(e);
+  return out;
+}
+const textOf = (events) => events.filter((e) => e.type === "text").map((e) => e.text).join("");
+
+test("mock: a normal answer is labelled [MOCK] and finishes with stop", async () => {
+  const events = await run("Hello there");
+  assert.ok(textOf(events).startsWith("[MOCK] "));
+  assert.match(textOf(events), /Hello there/);
+  assert.deepEqual(events.at(-1), { type: "finish", reason: "stop" });
+});
+
+test("mock: tags rehearse each outcome", async () => {
+  assert.deepEqual(await run("x #mock-refusal"), [{ type: "finish", reason: "refusal", refusalCategory: "mock" }]);
+  const partial = await run("x #mock-refusal-partial");
+  assert.ok(textOf(partial).startsWith("[MOCK]"));
+  assert.deepEqual(partial.at(-1), { type: "finish", reason: "refusal", refusalCategory: "mock" });
+  assert.deepEqual(await run("#mock-empty"), [{ type: "finish", reason: "stop" }]);
+  assert.deepEqual((await run("#mock-length")).at(-1), { type: "finish", reason: "length" });
+  await assert.rejects(run("#mock-http-429"), (e) => e instanceof ProviderHttpError && e.status === 429);
+  await assert.rejects(run("#mock-http-401"), (e) => e instanceof ProviderHttpError && e.status === 401);
+  const seen = [];
+  await assert.rejects(
+    (async () => { for await (const e of createMockAdapter().stream(mockReq("#mock-cut"))) seen.push(e); })(),
+    (e) => e instanceof ProviderStreamError,
+  );
+  assert.ok(textOf(seen).startsWith("[MOCK]"));
+});

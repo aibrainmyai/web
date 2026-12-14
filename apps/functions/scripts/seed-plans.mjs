@@ -47,6 +47,13 @@ const docs = {
   "system_settings/public": { maintenanceMode: false, minAppVersion: "0.0.0" },
 };
 
+// Emulator only: let the plans use the development models, so the local mock provider
+// (AI_PROVIDER_OVERRIDE=mock) and Groq's development model pass the plan's allowedModels check.
+// A real project is seeded with the lists above, unchanged.
+if (onEmulator) {
+  for (const id of ["plans/free", "plans/pro"]) docs[id].allowedModels.push("mock", "openai/gpt-oss-120b");
+}
+
 initializeApp({ projectId: project });
 const db = getFirestore();
 for (const [path, data] of Object.entries(docs)) {
