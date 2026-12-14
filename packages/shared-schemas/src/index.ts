@@ -79,7 +79,26 @@ export type AskAssistantChunk =
   | { type: "meta"; conversationId: string; userMessageId: string }
   | { type: "delta"; text: string };
 
-/** HttpsError details askAssistant may attach. `offer` names the persona the app may suggest instead. */
+/** What went wrong with a provider call (apps/functions/src/ai/errors.ts), plus the setup errors. */
+export type AskAssistantErrorKind =
+  | "auth"
+  | "model_unavailable"
+  | "rate_limit"
+  | "provider_error"
+  | "bad_request"
+  | "timeout"
+  | "network"
+  | "stream"
+  | "unknown"
+  | "empty"
+  | "not_configured"
+  | "assignment_invalid";
+
+/**
+ * HttpsError details askAssistant may attach. `offer` names the persona the app may suggest instead.
+ * `outcome: "refused"` marks a refusal by the provider's safety policy: not a failure, never sent with
+ * an offer, and not to be retried on another persona or model.
+ */
 export type AskAssistantErrorDetails = {
   offer?: PersonaId;
   conversationId?: string;
@@ -87,4 +106,9 @@ export type AskAssistantErrorDetails = {
   userMessageId?: string;
   partial?: boolean;
   model?: string;
+  kind?: AskAssistantErrorKind;
+  outcome?: "refused";
+  refusalCategory?: string | null;
+  upstreamStatus?: number;
+  upstreamCode?: string;
 };

@@ -7,7 +7,8 @@ import { db } from "../firebase.js";
  */
 
 export type Turn = { role: "user" | "assistant"; content: string };
-export type AssistantStatus = "complete" | "error";
+/** "refused": the provider's safety policy declined to answer; saved with empty content and the category. */
+export type AssistantStatus = "complete" | "error" | "refused";
 
 const TITLE_CHARS = 60;
 const PREVIEW_CHARS = 120;
@@ -115,6 +116,8 @@ export const conversationsRepo = {
       parentId: string;
       content: string;
       status: AssistantStatus;
+      /** Only with status "refused": the provider's refusal category, if it gave one. */
+      refusalCategory?: string | null;
       modelId: string;
       persona: string;
       tokensIn: number;
@@ -133,13 +136,15 @@ export const conversationsRepo = {
       tokensIn: input.tokensIn,
       tokensOut: input.tokensOut,
       status: input.status,
+      ...(input.status === "refused" ? { refusalCategory: input.refusalCategory ?? null } : {}),
       parentId: input.parentId,
       rating: 0,
       createdAt: now,
     });
     batch.update(conv, {
       messageCount: FieldValue.increment(1),
-      preview: firstChars(input.content, PREVIEW_CHARS),
+      // A refusal has no text; the preview keeps showing the question.
+      ...(input.content ? { preview: firstChars(input.content, PREVIEW_CHARS) } : {}),
       persona: input.persona,
       lastMessageAt: now,
       updatedAt: now,
