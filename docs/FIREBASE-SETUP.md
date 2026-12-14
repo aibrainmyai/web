@@ -299,7 +299,7 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 
 **Known limitation to be aware of:** the functions package has no `@myai/*` workspace dependencies today (the shared schema is duplicated inside `bootstrapAccount.ts`, with a comment saying so). That is why the deploy can work at all. The moment someone imports `@myai/shared-schemas` into Functions, Cloud Build will fail because it cannot resolve workspace packages. That is the "phase 2" bundling task already noted in the code. Do not import workspace packages into Functions until it is done.
 
-**Step 4. Check it:** Console → **Functions** should list `bootstrapAccount` and `askAssistant` in `asia-southeast1`. Test by signing up in the web app, then confirm a `users/<uid>` document appears in Firestore with `planId: "free"` and `role: "user"`.
+**Step 4. Check it:** Console → **Functions** should list `bootstrapAccount`, `askAssistant` and `getAssistantModels` in `asia-southeast1`. Test by signing up in the web app, then confirm a `users/<uid>` document appears in Firestore with `planId: "free"` and `role: "user"`.
 
 ---
 
@@ -314,7 +314,9 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 ```bash
 pnpm exec firebase functions:secrets:set OPENAI_API_KEY      # paste the key when asked
 ```
-The function declares two secrets, `OPENAI_API_KEY` and `GROQ_API_KEY`, and both must exist before `firebase deploy --only functions` works. It uses Groq when `GROQ_API_KEY` holds a key, otherwise OpenAI; a secret you do not use holds the placeholder `not-configured` (for example `printf %s not-configured | firebase functions:secrets:set OPENAI_API_KEY --data-file -`). Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens in `usage_records`. All three assistants use the chosen provider's model from `MODEL_IDS` (`apps/functions/src/assistant/provider.ts`: `openai/gpt-oss-120b` on Groq, `gpt-5.4-nano` on OpenAI); it must be listed in the plan's `allowedModels`, so seed the plans in the cloud project too (`apps/functions/scripts/seed-plans.mjs`, `--confirm` form); without a plan document every question fails with "not enabled for your plan". Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
+`askAssistant` and `getAssistantModels` declare two secrets, `OPENAI_API_KEY` and `GROQ_API_KEY` (`apps/functions/src/ai/secrets.ts`), and both must exist before `firebase deploy --only functions` works. A secret you do not use holds the placeholder `not-configured` (for example `printf %s not-configured | firebase functions:secrets:set GROQ_API_KEY --data-file -`). Check before every deploy with `pnpm exec firebase functions:secrets:access OPENAI_API_KEY --project <alias>` (and the same for `GROQ_API_KEY`); do not create placeholders for secrets the code does not declare. No Anthropic or xAI secret is declared yet; see [AI-PROVIDERS.md](AI-PROVIDERS.md) for when they become required.
+
+The provider and model come from the registry, `apps/functions/src/ai/registry.ts`. **Groq is development-only:** it answers only on the projects in `GROQ_ALLOWED_PROJECTS` (`myai-fc5fa`) and in the `demo-` emulator, even if `GROQ_API_KEY` holds a key elsewhere; on any other project (including `myai-prod`) OpenAI's `gpt-5.4-nano` answers. Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens per model in `usage_records` (cost stays `null` until pricing is verified). The model must be listed in the plan's `allowedModels`, so seed the plans in the cloud project too (`apps/functions/scripts/seed-plans.mjs`, `--confirm` form); without a plan document every question fails with "not enabled for your plan". Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
 
 ---
 
@@ -414,8 +416,9 @@ Tick these in order. Stop at the first failure.
 | Deploy: "Billing account required" | Project is on Spark | Section 3, step 2 |
 | `ERR_PNPM_IGNORED_BUILDS` | Problem B | Section 2 |
 | "The AI service is not configured on the server yet" | `OPENAI_API_KEY` not set, or set after the last functions deploy | Section 9, then redeploy functions |
-| "The assistant model … is not enabled for your plan" | Plan documents not seeded, or the provider's model from `MODEL_IDS` missing from `allowedModels` | Seed the plans (section 9) |
-| "The AI service does not offer the model …" | The provider rejected its model in `MODEL_IDS` | For OpenAI, set `MODEL_IDS.openai` to `gpt-5-nano` in `apps/functions/src/assistant/provider.ts`; for Groq, pick a current id from `GET https://api.groq.com/openai/v1/models`. Add it to `allowedModels`, redeploy |
+| "The assistant model … is not enabled for your plan" | Plan documents not seeded, or the registry's default model missing from `allowedModels` | Seed the plans (section 9) |
+| "The AI service does not offer the model …" | The provider rejected the registry's model | Do not switch models in a hurry: `gpt-5-nano`, the old alternative, was shut down on 11 Dec 2026. Follow "Changing a model" in [AI-PROVIDERS.md](AI-PROVIDERS.md) |
+| "This assistant's model is not available on the server right now." | `ai_config/assignments` names a model that is not verified, not allowed on this project, or has no key | Set that persona back to `null` in `ai_config/assignments` (see [AI-PROVIDERS.md](AI-PROVIDERS.md)) |
 | Works locally, `auth/network-request-failed` after deploy | Left `NEXT_PUBLIC_USE_EMULATORS=true` in the host's environment | Set it to `false` and redeploy |
 
 ---

@@ -1,5 +1,4 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { defineSecret } from "firebase-functions/params";
 import { logger } from "firebase-functions";
 import { z } from "zod";
 import { REGION } from "../core/firebase.js";
@@ -7,23 +6,28 @@ import { plansRepo } from "../core/repositories/plans.js";
 import { usageRepo } from "../core/repositories/usage.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
-import { pickProvider } from "../assistant/provider.js";
-import { readSseData } from "../assistant/sse.js";
+import { resolveRoute } from "../ai/registry.js";
+import { PROVIDER_SECRETS, providerKeys } from "../ai/secrets.js";
+import { aiConfigRepo } from "../core/repositories/aiConfig.js";
+import { providerHealthRepo, type HealthOutcome } from "../core/repositories/providerHealth.js";
+import { adapterFor } from "../ai/providers/index.js";
+import type { FinishReason } from "../ai/types.js";
+import { classifyFailure, failureMessage, PARTIAL_MESSAGE, REFUSED_MESSAGE } from "../ai/errors.js";
 
 /**
  * askAssistant: one question in, a streamed answer out, saved to users/{uid}/conversations.
  *
  * - Provider keys live only in Secret Manager (GROQ_API_KEY, OPENAI_API_KEY) and never reach the browser.
- *   Groq is used when GROQ_API_KEY holds a key, otherwise OpenAI (provider.ts).
- * - All three personas use that provider's one model. There is no fallback model;
- *   users/{uid}.preferredModelId is ignored here.
+ * - The provider and model come from the registry (ai/registry.ts). Groq answers only on development
+ *   projects and in the emulator; elsewhere OpenAI's Milestone 1 model is used. There is no fallback
+ *   model or provider; users/{uid}.preferredModelId is ignored here.
  * - One daily chat is counted before the provider call. It is refunded only if the call fails before the
  *   first token. After that, the partial answer is saved with status "error" and the chat stays counted.
+ * - A refusal (finish reason "refusal") is its own outcome: saved with status "refused" and no text, sent
+ *   as HttpsError details { outcome: "refused" }, chat kept counted, no other persona offered, no retry.
  * - Message text is never logged (PLAN section 14).
  */
 
-const OPENAI_API_KEY = defineSecret("OPENAI_API_KEY");
-const GROQ_API_KEY = defineSecret("GROQ_API_KEY");
 const HISTORY_TURNS = 8;
 
 // Mirrors askAssistantInput in packages/shared-schemas.
@@ -48,36 +52,11 @@ const input = z
 type Chunk = { type: "meta"; conversationId: string; userMessageId: string } | { type: "delta"; text: string };
 type Result = { conversationId: string; answer: string };
 
-type StreamEvent = {
-  choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
-  error?: { code?: string | null; type?: string | null };
-};
-
-/** Reads only the error code from a failed provider response: the rest of the body can echo the prompt. */
-async function upstreamCode(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { error?: { code?: unknown; type?: unknown } };
-    return String(body.error?.code ?? body.error?.type ?? "");
-  } catch {
-    return "";
-  }
-}
-
-function providerMessage(status: number, code: string, model: string): string {
-  const ref = code ? `HTTP ${status}, ${code}` : `HTTP ${status}`;
-  if (status === 401 || status === 403) return `The AI service rejected the server's API key (${ref}).`;
-  if (status === 404 || code === "model_not_found") return `The AI service does not offer the model ${model} (${ref}).`;
-  if (status === 429) return `The AI service is limiting requests right now (${ref}). Please try again shortly.`;
-  if (status >= 500) return `The AI service had an internal problem (${ref}). Please try again.`;
-  return `The AI service refused the request (${ref}).`;
-}
-
 export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
   {
     region: REGION,
     // Both secrets must exist for a deploy; an unused one holds the UNSET_SECRET placeholder.
-    secrets: [OPENAI_API_KEY, GROQ_API_KEY],
+    secrets: PROVIDER_SECRETS,
     timeoutSeconds: 180,
     // App Check enforcement is switched on in phase 4 after a monitoring period (PLAN section 6).
     enforceAppCheck: false,
@@ -87,14 +66,26 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const parsed = input.safeParse(request.data ?? {});
     if (!parsed.success) throw new HttpsError("invalid-argument", "Invalid request.");
 
-    const provider = pickProvider({ groq: GROQ_API_KEY.value(), openai: OPENAI_API_KEY.value() });
-    if (!provider) throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.");
-    const modelId = provider.model;
+    const persona = parsed.data.persona ?? DEFAULT_PERSONA;
+    // ai_config/assignments: null (on hold) means the default route; a bad assignment fails, never falls back.
+    const assignment = await aiConfigRepo.assignmentFor(persona);
+    const resolved = resolveRoute(assignment, providerKeys());
+    if ("error" in resolved) {
+      if (resolved.error.reason === "not_configured") {
+        throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.", { kind: "not_configured" });
+      }
+      logger.error("askAssistant assignment rejected", { persona, assignment: resolved.error.assignment, detail: resolved.error.detail });
+      throw new HttpsError("failed-precondition", "This assistant's model is not available on the server right now.", {
+        kind: "assignment_invalid",
+        model: resolved.error.assignment,
+      });
+    }
+    const route = resolved.route;
+    const modelId = route.modelId;
 
     const uid = request.auth.uid;
     const { firstName, retryOf } = parsed.data;
     let question = parsed.data.question;
-    const persona = parsed.data.persona ?? DEFAULT_PERSONA;
     const existingId = parsed.data.conversationId ?? null;
     // Every persona shares one model, so offering Hang Tuah only helps when another persona was asked.
     const offer = persona === DEFAULT_PERSONA ? {} : { offer: DEFAULT_PERSONA };
@@ -153,69 +144,64 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let text = "";
     let tokensIn = 0;
     let tokensOut = 0;
-    let finish: string | null = null;
-    const saveTokens = () => (tokensIn || tokensOut ? usageRepo.addTokens(uid, tokensIn, tokensOut).catch(() => {}) : undefined);
+    let finish: FinishReason | null = null;
+    let refusalCategory: string | null = null;
+    // Once per provider call, failed or not: tokens per model, cost only from verified pricing (else null).
+    const saveTokens = () => usageRepo.recordModelUsage(uid, route.model, tokensIn, tokensOut).catch(() => {});
+    // Daily per-model health counters (no user id, no text). Never allowed to affect the answer.
+    const startedAt = Date.now();
+    const health = (outcome: HealthOutcome) =>
+      providerHealthRepo.record(route.model, outcome, Date.now() - startedAt).catch(() => {});
+
+    const adapter = adapterFor(route.provider, route.apiKey);
 
     try {
-      const res = await fetch(provider.url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${provider.key}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: modelId,
-          messages: [{ role: "system", content: systemPrompt(persona, firstName) }, ...history, { role: "user", content: question }],
-          max_completion_tokens: MAX_OUTPUT_TOKENS,
-          stream: true,
-          stream_options: { include_usage: true },
-        }),
+      const events = adapter.stream({
+        model: modelId,
+        system: systemPrompt(persona, firstName),
+        messages: [...history, { role: "user", content: question }],
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
         signal: AbortSignal.timeout(170_000),
       });
-      if (!res.ok || !res.body) {
-        const code = res.ok ? "no_body" : await upstreamCode(res);
-        logger.error("askAssistant upstream error", { uid, provider: provider.name, model: modelId, persona, status: res.status, code });
-        throw new HttpsError("unavailable", providerMessage(res.status, code, modelId), {
-          ...offer,
-          model: modelId,
-          conversationId,
-          userMessageId,
-          upstreamStatus: res.status,
-          upstreamCode: code,
-        });
-      }
-
-      for await (const payload of readSseData(res.body as unknown as AsyncIterable<Uint8Array>)) {
-        if (payload === "[DONE]") break;
-        let event: StreamEvent;
-        try {
-          event = JSON.parse(payload) as StreamEvent;
-        } catch {
-          continue;
-        }
-        if (event.error) throw new Error(`stream error: ${event.error.code ?? event.error.type ?? "unknown"}`);
-        const choice = event.choices?.[0];
-        const delta = choice?.delta?.content;
-        if (delta) {
-          text += delta;
-          await send({ type: "delta", text: delta });
-        }
-        if (choice?.finish_reason) finish = choice.finish_reason;
-        if (event.usage) {
-          tokensIn = event.usage.prompt_tokens ?? 0;
-          tokensOut = event.usage.completion_tokens ?? 0;
+      for await (const event of events) {
+        if (event.type === "text") {
+          text += event.text;
+          await send({ type: "delta", text: event.text });
+        } else if (event.type === "usage") {
+          tokensIn = event.inputTokens;
+          tokensOut = event.outputTokens;
+        } else {
+          finish = event.reason;
+          if (event.reason === "refusal") refusalCategory = event.refusalCategory ?? null;
         }
       }
     } catch (err) {
+      const failure = classifyFailure(err);
+      const upstream = failure.status === undefined ? {} : { upstreamStatus: failure.status, upstreamCode: failure.code ?? "" };
+      // Status, code and error name only: provider error text can echo the user's message.
+      logger.error("askAssistant provider call failed", {
+        uid,
+        provider: route.provider,
+        model: modelId,
+        persona,
+        kind: failure.kind,
+        ...upstream,
+        error: (err as Error | null)?.name,
+        afterText: !!text,
+      });
       await saveTokens();
+      await health({ result: "failed", kind: failure.kind, status: failure.status, afterText: !!text });
       if (!text) {
         // Failed before the first token: give the daily chat back. The saved question stays in the thread.
         await usageRepo.refundChat(uid).catch(() => {});
-        if (err instanceof HttpsError) throw err;
-        const timedOut = (err as Error).name === "TimeoutError";
-        logger.error("askAssistant failed before the first token", { uid, model: modelId, persona, error: (err as Error).name });
-        throw new HttpsError(
-          "unavailable",
-          timedOut ? "The AI service did not answer in time. Please try again." : "The AI service did not respond. Please try again.",
-          { ...offer, model: modelId, conversationId, userMessageId },
-        );
+        throw new HttpsError("unavailable", failureMessage(failure, modelId), {
+          ...offer,
+          kind: failure.kind,
+          model: modelId,
+          conversationId,
+          userMessageId,
+          ...upstream,
+        });
       }
       // Failed after text started: keep the partial answer, mark it failed, keep the chat counted.
       await conversationsRepo
@@ -229,9 +215,9 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
           tokensOut,
         })
         .catch(() => logger.error("askAssistant could not save a partial answer", { uid, conversationId }));
-      logger.error("askAssistant stream broke after text started", { uid, model: modelId, persona, error: (err as Error).name });
-      throw new HttpsError("unavailable", "The answer was cut off before it finished. What arrived is saved and marked as failed.", {
+      throw new HttpsError("unavailable", PARTIAL_MESSAGE, {
         ...offer,
+        kind: failure.kind,
         model: modelId,
         conversationId,
         userMessageId,
@@ -240,6 +226,34 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     }
 
     await saveTokens();
+    await health({ result: finish === "refusal" ? "refused" : text ? "ok" : "empty" });
+
+    // A refusal is the provider's decision, not a failure: it is saved and shown as declined, the chat
+    // stays counted, no other persona is offered, and nothing is retried on another model or provider.
+    // Text that streamed before the refusal is not kept.
+    if (finish === "refusal") {
+      await conversationsRepo
+        .addAssistantMessage(uid, conversationId, {
+          parentId: userMessageId,
+          content: "",
+          status: "refused",
+          refusalCategory,
+          modelId: modelId,
+          persona,
+          tokensIn,
+          tokensOut,
+        })
+        .catch(() => logger.error("askAssistant could not save a refusal", { uid, conversationId }));
+      logger.warn("askAssistant refused", { uid, conversationId, provider: route.provider, model: modelId, persona, refusalCategory, tokensIn, tokensOut });
+      throw new HttpsError("failed-precondition", REFUSED_MESSAGE, {
+        outcome: "refused",
+        refusalCategory,
+        model: modelId,
+        conversationId,
+        userMessageId,
+      });
+    }
+
     if (!text) {
       await usageRepo.refundChat(uid).catch(() => {});
       throw new HttpsError(
@@ -247,7 +261,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         finish === "length"
           ? "The model used its whole output allowance before writing an answer. Please try again."
           : "The AI service returned an empty answer. Please try again.",
-        { ...offer, model: modelId, conversationId, userMessageId },
+        { ...offer, kind: "empty", model: modelId, conversationId, userMessageId },
       );
     }
 
@@ -262,7 +276,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         tokensOut,
       })
       .catch(() => logger.error("askAssistant could not save the answer", { uid, conversationId }));
-    logger.info("askAssistant", { uid, conversationId, provider: provider.name, model: modelId, persona, tokensIn, tokensOut, finish });
+    logger.info("askAssistant", { uid, conversationId, provider: route.provider, model: modelId, persona, tokensIn, tokensOut, finish });
 
     return { conversationId, answer: text };
   },

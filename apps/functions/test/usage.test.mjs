@@ -1,0 +1,39 @@
+// Run after `tsc` (pnpm --filter @myai/functions test). Cost and key rules for usage accounting.
+// The Firestore transaction itself is covered by the emulator test (test/emulator).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { costFor, usageModelKey } from "../lib/core/repositories/usage.js";
+import { MODELS, MOCK_MODEL } from "../lib/ai/registry.js";
+
+test("cost is null without verified pricing, never 0", () => {
+  for (const m of [...MODELS, MOCK_MODEL]) {
+    assert.equal(costFor(m, 1000, 500), null, m.key);
+    assert.equal(costFor(m, 0, 0), null, m.key);
+  }
+});
+
+test("cost is computed only from pricing that is present", () => {
+  const priced = { key: "x:y", provider: "x", modelId: "y", pricing: { inputPerMTok: 2, outputPerMTok: 10 } };
+  assert.equal(costFor(priced, 1_000_000, 100_000), 3);
+  assert.equal(costFor(priced, 0, 0), 0);
+});
+
+test("usage keys are Firestore-safe and distinct per model", () => {
+  assert.equal(usageModelKey("groq:openai/gpt-oss-120b"), "groq__openai_gpt-oss-120b");
+  assert.equal(usageModelKey("openai:gpt-5.4-nano"), "openai__gpt-5.4-nano");
+  assert.equal(usageModelKey("mock:mock"), "mock__mock");
+  const keys = [...MODELS, MOCK_MODEL].map((m) => usageModelKey(m.key));
+  assert.equal(new Set(keys).size, keys.length);
+  for (const k of keys) assert.match(k, /^[A-Za-z0-9_.-]+$/);
+});
+
+import { addCost } from "../lib/core/repositories/usage.js";
+
+test("running cost totals: null is sticky, numbers add only to numbers", () => {
+  assert.equal(addCost(undefined, null), null, "first unpriced call");
+  assert.equal(addCost(undefined, 0.5), 0.5, "first priced call");
+  assert.equal(addCost(0.5, 0.25), 0.75);
+  assert.equal(addCost(null, 0.25), null, "a priced call cannot turn unavailable into a number");
+  assert.equal(addCost(0.5, null), null, "an unpriced call makes the total unavailable");
+  assert.equal(addCost(0, null), null, "a pre-Milestone-2 zero does not hide unpriced usage");
+});

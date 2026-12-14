@@ -79,7 +79,26 @@ export type AskAssistantChunk =
   | { type: "meta"; conversationId: string; userMessageId: string }
   | { type: "delta"; text: string };
 
-/** HttpsError details askAssistant may attach. `offer` names the persona the app may suggest instead. */
+/** What went wrong with a provider call (apps/functions/src/ai/errors.ts), plus the setup errors. */
+export type AskAssistantErrorKind =
+  | "auth"
+  | "model_unavailable"
+  | "rate_limit"
+  | "provider_error"
+  | "bad_request"
+  | "timeout"
+  | "network"
+  | "stream"
+  | "unknown"
+  | "empty"
+  | "not_configured"
+  | "assignment_invalid";
+
+/**
+ * HttpsError details askAssistant may attach. `offer` names the persona the app may suggest instead.
+ * `outcome: "refused"` marks a refusal by the provider's safety policy: not a failure, never sent with
+ * an offer, and not to be retried on another persona or model.
+ */
 export type AskAssistantErrorDetails = {
   offer?: PersonaId;
   conversationId?: string;
@@ -87,4 +106,28 @@ export type AskAssistantErrorDetails = {
   userMessageId?: string;
   partial?: boolean;
   model?: string;
+  kind?: AskAssistantErrorKind;
+  outcome?: "refused";
+  refusalCategory?: string | null;
+  upstreamStatus?: number;
+  upstreamCode?: string;
 };
+
+/** getAssistantModels output (mirrors apps/functions/src/ai/modelInfo.ts). Read-only in Milestone 2. */
+export type AssistantModelInfo = {
+  persona: string;
+  /** False when nothing can answer for this persona right now (see `problem`). */
+  available: boolean;
+  provider: "openai" | "groq" | "anthropic" | "xai" | "mock" | null;
+  providerName: string | null;
+  modelId: string | null;
+  /** "verified": tested with a real account; "unverified": not yet tested. */
+  status: "verified" | "unverified" | "disabled" | null;
+  /** Development and testing only; never offered to production users. */
+  devOnly: boolean;
+  /** The local mock provider (emulator only); its answers start with [MOCK]. */
+  mock: boolean;
+  allowedByPlan: boolean;
+  problem: "not_configured" | "assignment_invalid" | "not_in_plan" | null;
+};
+export type GetAssistantModelsOutput = { models: AssistantModelInfo[] };

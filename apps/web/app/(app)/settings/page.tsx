@@ -7,6 +7,7 @@ import type { ProfileUpdate } from "@myai/shared-schemas";
 import { firebase } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { Button, Card, Notice, Spinner } from "@/components/ui";
+import { ModelInfoCard } from "@/components/settings/ModelInfoCard";
 
 export default function SettingsPage() {
   const { user, profile, signOut } = useAuth();
@@ -62,6 +63,8 @@ export default function SettingsPage() {
           </span>
         </label>
       </Card>
+
+      <ModelInfoCard />
 
       <Card className="space-y-3">
         <h2 className="text-lg font-bold">Account</h2>
