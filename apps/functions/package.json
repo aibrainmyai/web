@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsc -p tsconfig.json --watch",
     "seed": "node scripts/seed-plans.mjs",
-    "test": "tsc -p tsconfig.json && node --test test/sse.test.mjs test/providers.test.mjs test/registry.test.mjs test/usage.test.mjs test/errors.test.mjs test/health.test.mjs test/modelInfo.test.mjs"
+    "test": "tsc -p tsconfig.json && node --test test/sse.test.mjs test/providers.test.mjs test/registry.test.mjs test/usage.test.mjs test/errors.test.mjs test/health.test.mjs test/modelInfo.test.mjs",
+    "test:emulator": "tsc -p tsconfig.json && AI_PROVIDER_OVERRIDE=mock firebase emulators:exec --config test/emulator/firebase.json --only auth,firestore,functions --project demo-myai-e2e \"node --test test/emulator/askAssistant.test.mjs\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.20.0",

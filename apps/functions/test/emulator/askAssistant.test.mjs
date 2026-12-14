@@ -1,0 +1,142 @@
+// End-to-end: the real askAssistant and getAssistantModels functions in the Firebase emulator, answered by the
+// local mock provider (no network, no API key used). Run with `pnpm --filter @myai/functions test:emulator`
+// after building; it starts its own emulators on separate ports (test/emulator/firebase.json) with project
+// demo-myai-e2e and AI_PROVIDER_OVERRIDE=mock, so a running development emulator and its data are untouched.
+import { before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { initializeApp as initAdmin } from "firebase-admin/app";
+import { getFirestore } from "firebase-admin/firestore";
+import { initializeApp } from "firebase/app";
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+
+const PROJECT = "demo-myai-e2e";
+assert.equal(process.env.GCLOUD_PROJECT ?? PROJECT, PROJECT, "run through firebase emulators:exec --project demo-myai-e2e");
+assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "FIRESTORE_EMULATOR_HOST must point at the emulator");
+
+const admin = getFirestore(initAdmin({ projectId: PROJECT }, "admin"));
+const app = initializeApp({ apiKey: "demo-key", projectId: PROJECT, authDomain: `${PROJECT}.firebaseapp.com` });
+const auth = getAuth(app);
+connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:19099"}`, { disableWarnings: true });
+const functions = getFunctions(app, "asia-southeast1");
+const [fnHost, fnPort] = (process.env.FUNCTIONS_EMULATOR_HOST ?? "127.0.0.1:15001").replace(/^https?:\/\//, "").split(":");
+connectFunctionsEmulator(functions, fnHost, Number(fnPort));
+
+let uid;
+const ask = httpsCallable(functions, "askAssistant", { timeout: 60_000 });
+
+/** Streams one question; returns the chunks, the result or the error. */
+async function askStream(data) {
+  const chunks = [];
+  const res = await ask.stream(data);
+  res.data.catch(() => {});
+  try {
+    for await (const c of res.stream) chunks.push(c);
+    return { chunks, result: await res.data };
+  } catch (error) {
+    return { chunks, error };
+  }
+}
+
+const dayKey = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit" })
+    .format(new Date())
+    .replaceAll("-", "");
+const usage = async () => (await admin.doc(`usage_records/${uid}_${dayKey()}`).get()).data();
+const health = async () => (await admin.doc(`provider_health/${dayKey()}_mock__mock`).get()).data() ?? {};
+const messages = async (cid) =>
+  (await admin.collection(`users/${uid}/conversations/${cid}/messages`).orderBy("createdAt").get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+
+before(async () => {
+  const plan = { name: "Free", dailyLimits: { chats: 20 }, allowedModels: ["gpt-5.4-nano", "mock"] };
+  await admin.doc("plans/free").set(plan);
+  await admin.doc("ai_config/assignments").set({ personas: { "hang-tuah": null, "hang-jebat": null, "hang-lekir": null } });
+  const cred = await createUserWithEmailAndPassword(auth, `e2e-${Date.now()}@example.com`, "e2e-password-1");
+  uid = cred.user.uid;
+});
+
+describe("askAssistant with the mock provider", () => {
+  let conversationId;
+
+  it("getAssistantModels shows the mock for every persona, read-only", async () => {
+    const { data } = await httpsCallable(functions, "getAssistantModels")({});
+    assert.deepEqual(data.models.map((m) => m.persona), ["hang-tuah", "hang-jebat", "hang-lekir"]);
+    for (const m of data.models) {
+      assert.equal(m.provider, "mock");
+      assert.equal(m.mock, true);
+      assert.equal(m.available, true);
+      assert.equal(m.problem, null);
+    }
+    assert.ok(!JSON.stringify(data).match(/gsk_|sk-/), "no key material");
+  });
+
+  it("streams a [MOCK] answer and saves the conversation, usage and health", async () => {
+    const { chunks, result, error } = await askStream({ question: "What is the capital of Malaysia?" });
+    assert.equal(error, undefined);
+    assert.equal(chunks[0].type, "meta");
+    assert.ok(chunks.filter((c) => c.type === "delta").length > 1, "streamed in pieces");
+    assert.ok(result.answer.startsWith("[MOCK] "));
+    conversationId = result.conversationId;
+
+    const msgs = await messages(conversationId);
+    assert.deepEqual(msgs.map((m) => [m.role, m.status]), [["user", "complete"], ["assistant", "complete"]]);
+    assert.equal(msgs[1].modelId, "mock");
+
+    const u = await usage();
+    assert.equal(u.chats, 1);
+    assert.equal(u.costUsd, null, "no verified pricing: cost unavailable, not 0");
+    assert.equal(u.byModel.mock__mock.requests, 1);
+    assert.equal(u.byModel.mock__mock.costUsd, null);
+    assert.equal((await health()).ok, 1);
+  });
+
+  it("a refusal is its own outcome: saved as refused, no text, no offer, chat stays counted", async () => {
+    const { chunks, error } = await askStream({ question: "Tell me #mock-refusal-partial", persona: "hang-jebat", conversationId });
+    assert.ok(chunks.some((c) => c.type === "delta"), "text streamed before the refusal");
+    assert.equal(error.code, "functions/failed-precondition");
+    assert.match(error.message, /Declined by the AI provider's safety policy/);
+    assert.equal(error.details.outcome, "refused");
+    assert.equal(error.details.refusalCategory, "mock");
+    assert.equal(error.details.offer, undefined, "no other persona is offered after a refusal");
+
+    const last = (await messages(conversationId)).at(-1);
+    assert.equal(last.status, "refused");
+    assert.equal(last.content, "", "text before the refusal is not kept");
+    assert.equal(last.refusalCategory, "mock");
+    assert.equal((await usage()).chats, 2);
+    assert.equal((await health()).refused, 1);
+  });
+
+  it("a failure before any text refunds the chat and offers Hang Tuah (not after a Hang Tuah failure)", async () => {
+    const jebat = await askStream({ question: "#mock-http-429", persona: "hang-jebat", conversationId });
+    assert.equal(jebat.error.code, "functions/unavailable");
+    assert.equal(jebat.error.details.kind, "rate_limit");
+    assert.equal(jebat.error.details.upstreamStatus, 429);
+    assert.equal(jebat.error.details.offer, "hang-tuah");
+    assert.equal((await usage()).chats, 2, "refunded");
+
+    const tuah = await askStream({ question: "#mock-http-401", conversationId });
+    assert.equal(tuah.error.details.kind, "auth");
+    assert.equal(tuah.error.details.offer, undefined);
+    assert.equal((await health()).failures.rate_limit, 1);
+  });
+
+  it("a stream that breaks after text keeps the partial answer as error; retryOf answers a saved question", async () => {
+    const cut = await askStream({ question: "Explain #mock-cut", persona: "hang-lekir", conversationId });
+    assert.equal(cut.error.details.partial, true);
+    const saved = (await messages(conversationId)).at(-1);
+    assert.equal(saved.status, "error");
+    assert.ok(saved.content.startsWith("[MOCK]"));
+    assert.equal((await usage()).chats, 3, "a partial answer stays counted");
+
+    // retryOf re-sends a saved question (here the first one; a retried #mock-cut would be cut again).
+    const all = await messages(conversationId);
+    const first = all.find((m) => m.role === "user");
+    const retry = await askStream({ question: "ignored on retry", conversationId, retryOf: first.id });
+    assert.equal(retry.error, undefined);
+    assert.match(retry.result.answer, /capital of Malaysia/, "the saved question was answered, not the new text");
+    const after = await messages(conversationId);
+    assert.equal(after.length, all.length + 1, "only the answer was added; the question was not saved twice");
+    assert.equal(after.at(-1).parentId, first.id);
+  });
+});

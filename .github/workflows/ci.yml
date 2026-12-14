@@ -21,6 +21,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm --filter @myai/functions build
+      - run: pnpm --filter @myai/functions test            # provider, registry, usage, error and health units (no network)
+      - run: pnpm --filter @myai/functions test:emulator   # askAssistant end to end in the emulator with the mock provider
       - run: pnpm --filter @myai/web build   # uses the demo values from .env.example, no real project needed
         env:
           NEXT_PUBLIC_FIREBASE_API_KEY: demo-key
