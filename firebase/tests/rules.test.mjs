@@ -48,6 +48,7 @@ beforeEach(async () => {
     await setDoc(doc(db, "system_settings/public"), { maintenanceMode: false });
     await setDoc(doc(db, "audit_logs/l1"), { action: "x" });
     await setDoc(doc(db, "ai_config/assignments"), { personas: { "hang-tuah": null } });
+    await setDoc(doc(db, "provider_health/20261214_mock__mock"), { requests: 1 });
   });
 });
 
@@ -161,6 +162,11 @@ describe("top-level collections", () => {
     await assertFails(setDoc(doc(alice(), "ai_config/assignments"), { personas: { "hang-tuah": "groq:openai/gpt-oss-120b" } }));
     await assertFails(updateDoc(doc(alice(), "ai_config/assignments"), { "personas.hang-tuah": "openai:gpt-6-luna" }));
     await assertFails(setDoc(doc(alice(), "ai_config/other"), { a: 1 }));
+  });
+  it("provider_health: server-only; nobody reads or writes from the app", async () => {
+    await assertFails(getDoc(doc(alice(), "provider_health/20261214_mock__mock")));
+    await assertFails(getDoc(doc(anon(), "provider_health/20261214_mock__mock")));
+    await assertFails(setDoc(doc(alice(), "provider_health/20261214_mock__mock"), { requests: 0 }));
   });
   it("everything else is closed (audit_logs, unknown collections)", async () => {
     await assertFails(getDoc(doc(alice(), "audit_logs/l1")));

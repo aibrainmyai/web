@@ -9,6 +9,7 @@ import { conversationsRepo, type Turn } from "../core/repositories/conversations
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
 import { resolveRoute } from "../ai/registry.js";
 import { aiConfigRepo } from "../core/repositories/aiConfig.js";
+import { providerHealthRepo, type HealthOutcome } from "../core/repositories/providerHealth.js";
 import { adapterFor } from "../ai/providers/index.js";
 import type { FinishReason } from "../ai/types.js";
 import { classifyFailure, failureMessage, PARTIAL_MESSAGE, REFUSED_MESSAGE } from "../ai/errors.js";
@@ -149,6 +150,10 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let refusalCategory: string | null = null;
     // Once per provider call, failed or not: tokens per model, cost only from verified pricing (else null).
     const saveTokens = () => usageRepo.recordModelUsage(uid, route.model, tokensIn, tokensOut).catch(() => {});
+    // Daily per-model health counters (no user id, no text). Never allowed to affect the answer.
+    const startedAt = Date.now();
+    const health = (outcome: HealthOutcome) =>
+      providerHealthRepo.record(route.model, outcome, Date.now() - startedAt).catch(() => {});
 
     const adapter = adapterFor(route.provider, route.apiKey);
 
@@ -187,6 +192,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         afterText: !!text,
       });
       await saveTokens();
+      await health({ result: "failed", kind: failure.kind, status: failure.status, afterText: !!text });
       if (!text) {
         // Failed before the first token: give the daily chat back. The saved question stays in the thread.
         await usageRepo.refundChat(uid).catch(() => {});
@@ -222,6 +228,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     }
 
     await saveTokens();
+    await health({ result: finish === "refusal" ? "refused" : text ? "ok" : "empty" });
 
     // A refusal is the provider's decision, not a failure: it is saved and shown as declined, the chat
     // stays counted, no other persona is offered, and nothing is retried on another model or provider.

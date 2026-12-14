@@ -37,7 +37,7 @@ export function costFor(model: UsageModel, tokensIn: number, tokensOut: number):
 }
 
 /** Usage day in Malaysia time, so limits reset at local midnight. */
-function dayKey(date = new Date()): string {
+export function dayKey(date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kuala_Lumpur",
     year: "numeric",

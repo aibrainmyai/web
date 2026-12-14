@@ -49,9 +49,10 @@ service cloud.firestore {
     match /usage_records/{id}      { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
     match /plans/{planId}          { allow read: if signedIn(); allow write: if false; }
     match /system_settings/public  { allow read: if true; allow write: if false; }
-    // AI model assignments and provider health: Cloud Functions and admins only. Users see the model
-    // through the getAssistantModels function, never these documents.
+    // AI model assignments and provider health counters: Cloud Functions and admins only. Users see the
+    // model through the getAssistantModels function, never these documents.
     match /ai_config/{id}          { allow read, write: if false; }
+    match /provider_health/{id}    { allow read, write: if false; }
     match /reports/{id} {
       allow create: if signedIn() && request.resource.data.reporterUid == request.auth.uid;
       allow read, update, delete: if false;
