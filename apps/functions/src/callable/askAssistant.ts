@@ -8,7 +8,8 @@ import { usageRepo } from "../core/repositories/usage.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
 import { pickProvider } from "../assistant/provider.js";
-import { readSseData } from "../assistant/sse.js";
+import { createOpenAICompatibleAdapter } from "../ai/providers/openaiCompatible.js";
+import { ProviderHttpError, type FinishReason } from "../ai/types.js";
 
 /**
  * askAssistant: one question in, a streamed answer out, saved to users/{uid}/conversations.
@@ -47,22 +48,6 @@ const input = z
 /** Stream chunks, mirrored as AskAssistantChunk in packages/shared-schemas. */
 type Chunk = { type: "meta"; conversationId: string; userMessageId: string } | { type: "delta"; text: string };
 type Result = { conversationId: string; answer: string };
-
-type StreamEvent = {
-  choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
-  error?: { code?: string | null; type?: string | null };
-};
-
-/** Reads only the error code from a failed provider response: the rest of the body can echo the prompt. */
-async function upstreamCode(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { error?: { code?: unknown; type?: unknown } };
-    return String(body.error?.code ?? body.error?.type ?? "");
-  } catch {
-    return "";
-  }
-}
 
 function providerMessage(status: number, code: string, model: string): string {
   const ref = code ? `HTTP ${status}, ${code}` : `HTTP ${status}`;
@@ -153,57 +138,43 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let text = "";
     let tokensIn = 0;
     let tokensOut = 0;
-    let finish: string | null = null;
+    let finish: FinishReason | null = null;
     const saveTokens = () => (tokensIn || tokensOut ? usageRepo.addTokens(uid, tokensIn, tokensOut).catch(() => {}) : undefined);
 
+    const adapter = createOpenAICompatibleAdapter({ name: provider.name, endpoint: provider.url, apiKey: provider.key });
+
     try {
-      const res = await fetch(provider.url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${provider.key}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: modelId,
-          messages: [{ role: "system", content: systemPrompt(persona, firstName) }, ...history, { role: "user", content: question }],
-          max_completion_tokens: MAX_OUTPUT_TOKENS,
-          stream: true,
-          stream_options: { include_usage: true },
-        }),
+      const events = adapter.stream({
+        model: modelId,
+        system: systemPrompt(persona, firstName),
+        messages: [...history, { role: "user", content: question }],
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
         signal: AbortSignal.timeout(170_000),
       });
-      if (!res.ok || !res.body) {
-        const code = res.ok ? "no_body" : await upstreamCode(res);
-        logger.error("askAssistant upstream error", { uid, provider: provider.name, model: modelId, persona, status: res.status, code });
-        throw new HttpsError("unavailable", providerMessage(res.status, code, modelId), {
+      for await (const event of events) {
+        if (event.type === "text") {
+          text += event.text;
+          await send({ type: "delta", text: event.text });
+        } else if (event.type === "usage") {
+          tokensIn = event.inputTokens;
+          tokensOut = event.outputTokens;
+        } else {
+          finish = event.reason;
+        }
+      }
+    } catch (caught) {
+      let err = caught;
+      if (err instanceof ProviderHttpError) {
+        logger.error("askAssistant upstream error", { uid, provider: provider.name, model: modelId, persona, status: err.status, code: err.code });
+        err = new HttpsError("unavailable", providerMessage(err.status, err.code, modelId), {
           ...offer,
           model: modelId,
           conversationId,
           userMessageId,
-          upstreamStatus: res.status,
-          upstreamCode: code,
+          upstreamStatus: err.status,
+          upstreamCode: err.code,
         });
       }
-
-      for await (const payload of readSseData(res.body as unknown as AsyncIterable<Uint8Array>)) {
-        if (payload === "[DONE]") break;
-        let event: StreamEvent;
-        try {
-          event = JSON.parse(payload) as StreamEvent;
-        } catch {
-          continue;
-        }
-        if (event.error) throw new Error(`stream error: ${event.error.code ?? event.error.type ?? "unknown"}`);
-        const choice = event.choices?.[0];
-        const delta = choice?.delta?.content;
-        if (delta) {
-          text += delta;
-          await send({ type: "delta", text: delta });
-        }
-        if (choice?.finish_reason) finish = choice.finish_reason;
-        if (event.usage) {
-          tokensIn = event.usage.prompt_tokens ?? 0;
-          tokensOut = event.usage.completion_tokens ?? 0;
-        }
-      }
-    } catch (err) {
       await saveTokens();
       if (!text) {
         // Failed before the first token: give the daily chat back. The saved question stays in the thread.
