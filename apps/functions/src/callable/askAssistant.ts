@@ -7,17 +7,17 @@ import { plansRepo } from "../core/repositories/plans.js";
 import { usageRepo } from "../core/repositories/usage.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
-import { pickProvider } from "../assistant/provider.js";
-import { createOpenAICompatibleAdapter } from "../ai/providers/openaiCompatible.js";
+import { resolveRoute } from "../ai/registry.js";
+import { adapterFor } from "../ai/providers/index.js";
 import { ProviderHttpError, type FinishReason } from "../ai/types.js";
 
 /**
  * askAssistant: one question in, a streamed answer out, saved to users/{uid}/conversations.
  *
  * - Provider keys live only in Secret Manager (GROQ_API_KEY, OPENAI_API_KEY) and never reach the browser.
- *   Groq is used when GROQ_API_KEY holds a key, otherwise OpenAI (provider.ts).
- * - All three personas use that provider's one model. There is no fallback model;
- *   users/{uid}.preferredModelId is ignored here.
+ * - The provider and model come from the registry (ai/registry.ts). Groq answers only on development
+ *   projects and in the emulator; elsewhere OpenAI's Milestone 1 model is used. There is no fallback
+ *   model or provider; users/{uid}.preferredModelId is ignored here.
  * - One daily chat is counted before the provider call. It is refunded only if the call fails before the
  *   first token. After that, the partial answer is saved with status "error" and the chat stays counted.
  * - Message text is never logged (PLAN section 14).
@@ -72,14 +72,24 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const parsed = input.safeParse(request.data ?? {});
     if (!parsed.success) throw new HttpsError("invalid-argument", "Invalid request.");
 
-    const provider = pickProvider({ groq: GROQ_API_KEY.value(), openai: OPENAI_API_KEY.value() });
-    if (!provider) throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.");
-    const modelId = provider.model;
+    const persona = parsed.data.persona ?? DEFAULT_PERSONA;
+    // Persona assignments are on hold, so every persona takes the default route.
+    const resolved = resolveRoute(null, { groq: GROQ_API_KEY.value(), openai: OPENAI_API_KEY.value() });
+    if ("error" in resolved) {
+      if (resolved.error.reason === "not_configured") {
+        throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.");
+      }
+      logger.error("askAssistant assignment rejected", { persona, assignment: resolved.error.assignment, detail: resolved.error.detail });
+      throw new HttpsError("failed-precondition", "This assistant's model is not available on the server right now.", {
+        model: resolved.error.assignment,
+      });
+    }
+    const route = resolved.route;
+    const modelId = route.modelId;
 
     const uid = request.auth.uid;
     const { firstName, retryOf } = parsed.data;
     let question = parsed.data.question;
-    const persona = parsed.data.persona ?? DEFAULT_PERSONA;
     const existingId = parsed.data.conversationId ?? null;
     // Every persona shares one model, so offering Hang Tuah only helps when another persona was asked.
     const offer = persona === DEFAULT_PERSONA ? {} : { offer: DEFAULT_PERSONA };
@@ -141,7 +151,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let finish: FinishReason | null = null;
     const saveTokens = () => (tokensIn || tokensOut ? usageRepo.addTokens(uid, tokensIn, tokensOut).catch(() => {}) : undefined);
 
-    const adapter = createOpenAICompatibleAdapter({ name: provider.name, endpoint: provider.url, apiKey: provider.key });
+    const adapter = adapterFor(route.provider, route.apiKey);
 
     try {
       const events = adapter.stream({
@@ -165,7 +175,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     } catch (caught) {
       let err = caught;
       if (err instanceof ProviderHttpError) {
-        logger.error("askAssistant upstream error", { uid, provider: provider.name, model: modelId, persona, status: err.status, code: err.code });
+        logger.error("askAssistant upstream error", { uid, provider: route.provider, model: modelId, persona, status: err.status, code: err.code });
         err = new HttpsError("unavailable", providerMessage(err.status, err.code, modelId), {
           ...offer,
           model: modelId,
@@ -233,7 +243,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         tokensOut,
       })
       .catch(() => logger.error("askAssistant could not save the answer", { uid, conversationId }));
-    logger.info("askAssistant", { uid, conversationId, provider: provider.name, model: modelId, persona, tokensIn, tokensOut, finish });
+    logger.info("askAssistant", { uid, conversationId, provider: route.provider, model: modelId, persona, tokensIn, tokensOut, finish });
 
     return { conversationId, answer: text };
   },
