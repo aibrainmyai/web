@@ -1,4 +1,5 @@
-// Seeds plans/free, plans/pro and system_settings/public (the web "Usage" page needs a plan document to show limits).
+// Seeds plans/free, plans/pro and system_settings/public (the web "Usage" page needs a plan document to show limits),
+// and on the emulator only, ai_config/assignments with every persona on the default route.
 //
 //   Emulator:   pnpm emulators   then   pnpm seed:emulator   (adds --emulator)
 //   Real project (uses your `gcloud auth application-default login` or a service account):
@@ -52,6 +53,8 @@ const docs = {
 // A real project is seeded with the lists above, unchanged.
 if (onEmulator) {
   for (const id of ["plans/free", "plans/pro"]) docs[id].allowedModels.push("mock", "openai/gpt-oss-120b");
+  // Persona model assignments are on hold: null means the default route (apps/functions/src/ai/registry.ts).
+  docs["ai_config/assignments"] = { personas: { "hang-tuah": null, "hang-jebat": null, "hang-lekir": null } };
 }
 
 initializeApp({ projectId: project });

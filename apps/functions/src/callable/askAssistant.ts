@@ -8,6 +8,7 @@ import { usageRepo } from "../core/repositories/usage.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
 import { resolveRoute } from "../ai/registry.js";
+import { aiConfigRepo } from "../core/repositories/aiConfig.js";
 import { adapterFor } from "../ai/providers/index.js";
 import { ProviderHttpError, type FinishReason } from "../ai/types.js";
 
@@ -73,8 +74,9 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     if (!parsed.success) throw new HttpsError("invalid-argument", "Invalid request.");
 
     const persona = parsed.data.persona ?? DEFAULT_PERSONA;
-    // Persona assignments are on hold, so every persona takes the default route.
-    const resolved = resolveRoute(null, { groq: GROQ_API_KEY.value(), openai: OPENAI_API_KEY.value() });
+    // ai_config/assignments: null (on hold) means the default route; a bad assignment fails, never falls back.
+    const assignment = await aiConfigRepo.assignmentFor(persona);
+    const resolved = resolveRoute(assignment, { groq: GROQ_API_KEY.value(), openai: OPENAI_API_KEY.value() });
     if ("error" in resolved) {
       if (resolved.error.reason === "not_configured") {
         throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.");

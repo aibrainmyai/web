@@ -7,13 +7,18 @@ import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from "fire
 import { getBytes, ref, uploadBytes } from "firebase/storage";
 
 const here = (f) => new URL(`../${f}`, import.meta.url);
+/** `firebase emulators:exec` sets these; the defaults match firebase.json. */
+const hostPort = (value, port) => {
+  const [host, p] = (value ?? `127.0.0.1:${port}`).split(":");
+  return { host, port: Number(p) };
+};
 let env;
 
 before(async () => {
   env = await initializeTestEnvironment({
     projectId: "demo-myai",
-    firestore: { rules: readFileSync(here("firestore.rules"), "utf8"), host: "127.0.0.1", port: 8080 },
-    storage: { rules: readFileSync(here("storage.rules"), "utf8"), host: "127.0.0.1", port: 9199 },
+    firestore: { rules: readFileSync(here("firestore.rules"), "utf8"), ...hostPort(process.env.FIRESTORE_EMULATOR_HOST, 8080) },
+    storage: { rules: readFileSync(here("storage.rules"), "utf8"), ...hostPort(process.env.FIREBASE_STORAGE_EMULATOR_HOST, 9199) },
   });
 });
 after(() => env.cleanup());
@@ -42,6 +47,7 @@ beforeEach(async () => {
     await setDoc(doc(db, "plans/free"), { name: "Free" });
     await setDoc(doc(db, "system_settings/public"), { maintenanceMode: false });
     await setDoc(doc(db, "audit_logs/l1"), { action: "x" });
+    await setDoc(doc(db, "ai_config/assignments"), { personas: { "hang-tuah": null } });
   });
 });
 
@@ -148,6 +154,13 @@ describe("top-level collections", () => {
     await assertFails(setDoc(doc(alice(), "reports/r2"), { reporterUid: "bob", reason: "bad" }));
     await assertFails(setDoc(doc(anon(), "reports/r3"), { reporterUid: "x" }));
     await assertFails(getDoc(doc(alice(), "reports/r1")));
+  });
+  it("ai_config: server-only; nobody reads or writes from the app", async () => {
+    await assertFails(getDoc(doc(alice(), "ai_config/assignments")));
+    await assertFails(getDoc(doc(anon(), "ai_config/assignments")));
+    await assertFails(setDoc(doc(alice(), "ai_config/assignments"), { personas: { "hang-tuah": "groq:openai/gpt-oss-120b" } }));
+    await assertFails(updateDoc(doc(alice(), "ai_config/assignments"), { "personas.hang-tuah": "openai:gpt-6-luna" }));
+    await assertFails(setDoc(doc(alice(), "ai_config/other"), { a: 1 }));
   });
   it("everything else is closed (audit_logs, unknown collections)", async () => {
     await assertFails(getDoc(doc(alice(), "audit_logs/l1")));
