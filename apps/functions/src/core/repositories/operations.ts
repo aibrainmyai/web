@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Timestamp } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
 import { db } from "../firebase.js";
 import { requireConsent } from "./consent.js";
@@ -62,4 +62,68 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
     });
   });
   return { conversationId, userMessageId, day };
+}
+
+export type Outcome = {
+  text: string;
+  status: "complete" | "error" | "refused";
+  tokensIn: number;
+  tokensOut: number;
+  error?: { message: string; details: Record<string, unknown> };
+};
+
+export async function replay(uid: string, id: string, intent: Intent) {
+  const snap = await operation(uid, id).get();
+  if (!snap.exists || snap.get("expiresAt").toMillis() <= Date.now())
+    throw new HttpsError("failed-precondition", "Request expired. Start a new turn.");
+  if (snap.get("state") === "issued") return null;
+  if (snap.get("identity") !== fingerprint(intent)) throw new HttpsError("already-exists", "Request identity conflict.");
+  const conversationId: string = snap.get("conversationId");
+  if (snap.get("state") !== "settled") throw new HttpsError("aborted", "Answer pending.", { conversationId });
+  const error = snap.get("error");
+  if (error) throw new HttpsError(snap.get("status") === "refused" ? "failed-precondition" : "unavailable", error.message, error.details);
+  const answer = await db.doc(`users/${uid}/conversations/${conversationId}/messages/${snap.get("answerId")}`).get();
+  if (!answer.exists) throw new HttpsError("data-loss", "Saved reply unavailable.");
+  return { conversationId, answer: answer.get("content") as string };
+}
+
+export async function checkpoint(ref: DocumentReference, text: string) {
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (snap.get("state") !== "dispatching") throw new HttpsError("aborted", "Turn closed.");
+    tx.update(ref, { draft: text });
+  });
+}
+
+// Only the dispatch claim can transition to settled. No provider activity in this transaction.
+export async function settle(ref: DocumentReference, outcome?: Outcome) {
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (snap.get("state") !== "dispatching") return false;
+    const { uid, day, model, userMessageId, conversationId, answerId, persona } = snap.data()!;
+    if (!outcome && snap.get("recoverAt").toMillis() > Date.now()) return false;
+    // A draft could have preceded a refusal. Never publish it without a terminal provider outcome.
+    const result: Outcome = outcome ?? {
+      text: "", status: "error", tokensIn: 0, tokensOut: 0,
+      error: { message: "The turn was interrupted. Your chat quota was restored.", details: { conversationId, userMessageId } },
+    };
+    const refund = result.status === "error" && !result.text;
+    await usageRepo.recordModelUsage(tx, refund, uid, day, model, result.tokensIn, result.tokensOut);
+    if (!refund) conversationsRepo.addAssistantMessage(tx, answerId, uid, conversationId, {
+      parentId: userMessageId, content: result.text, status: result.status,
+      refusalCategory: result.error?.details.refusalCategory as string | null,
+      modelId: model.modelId, persona, tokensIn: result.tokensIn, tokensOut: result.tokensOut,
+    });
+    tx.update(ref, {
+      state: "settled", settledAt: FieldValue.serverTimestamp(), status: result.status,
+      error: result.error ?? null, refunded: refund, ambiguous: !outcome,
+      recoverAt: FieldValue.delete(), draft: FieldValue.delete(),
+    });
+    return true;
+  });
+}
+
+export async function recoverExpired() {
+  const stale = await db.collectionGroup("operations").where("recoverAt", "<=", Timestamp.now()).limit(100).get();
+  for (const doc of stale.docs) await settle(doc.ref);
 }

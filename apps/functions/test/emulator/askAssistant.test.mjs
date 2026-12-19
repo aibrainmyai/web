@@ -14,7 +14,7 @@ const PROJECT = "demo-myai-e2e";
 assert.equal(process.env.GCLOUD_PROJECT ?? PROJECT, PROJECT, "run through firebase emulators:exec --project demo-myai-e2e");
 assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "FIRESTORE_EMULATOR_HOST must point at the emulator");
 
-const admin = getFirestore(initAdmin({ projectId: PROJECT }, "admin"));
+const admin = getFirestore(initAdmin({ projectId: PROJECT }));
 const app = initializeApp({ apiKey: "demo-key", projectId: PROJECT, authDomain: `${PROJECT}.firebaseapp.com` });
 const auth = getAuth(app);
 connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:19099"}`, { disableWarnings: true });
@@ -162,4 +162,35 @@ it("rejects unknown or expired identities and admits concurrent submissions only
   await Promise.all([1,2].map(() => askStream({ requestId, question: "test" })));
   assert.equal((await usage()).chats, before + 1);
   assert.equal((await askStream({ requestId, question: "changed" })).error.code, "functions/already-exists");
+});
+
+it("replays committed answers and never duplicates terminal writes", async () => {
+  const { data } = await httpsCallable(functions, "issueChatRequest")({});
+  const ask = () => askStream({ ...data, question: "once" });
+  const first = await ask();
+  assert.ok(first.result.answer);
+  const count = (await usage()).chats;
+  assert.deepEqual((await ask()).result, first.result);
+  assert.equal((await usage()).chats, count);
+  assert.equal((await messages(first.result.conversationId)).length, 2);
+});
+
+it("recovers a lost dispatch once against its original Malaysia day", async () => {
+  const { settle } = await import("../../lib/core/repositories/operations.js");
+  const { dayKey } = await import("../../lib/core/repositories/usage.js");
+  const day = dayKey(new Date("2025-12-31T15:59:59.999Z"));
+  assert.equal(day, "20251231");
+  assert.equal(dayKey(new Date("2025-12-31T16:00:00Z")), "20260101");
+  const ref = admin.doc(`users/${uid}/operations/interrupted`);
+  const daily = admin.doc(`usage_records/${uid}_${day}`);
+  await daily.set({ uid, chats: 1 });
+  await ref.set({ uid, day, state: "dispatching", recoverAt: new Date(0), draft: "unconfirmed",
+    conversationId: "lost", userMessageId: "lost", model: { key: "mock:mock", modelId: "mock", provider: "mock", pricing: null } });
+  const { db } = await import("../../lib/core/firebase.js");
+  const target = db.doc(ref.path);
+  const results = await Promise.all([settle(target), settle(target)]);
+  assert.equal(results.filter(Boolean).length, 1);
+  assert.equal((await daily.get()).get("chats"), 0);
+  assert.equal((await ref.get()).get("draft"), undefined);
+  assert.equal((await admin.doc(`usage_records/${uid}_20260101`).get()).exists, false);
 });

@@ -100,6 +100,29 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     window.localStorage.setItem(HOLO_OPEN_KEY, String(next));
   }
 
+  // Recover the server identity on reload, without transmitting the prompt again.
+  useEffect(() => {
+    if (!user) return;
+    const key = "myai.request." + user.uid;
+    const requestId = sessionStorage.getItem(key);
+    if (!requestId) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function check(id: string) {
+      const status = await createApiClient(firebase().functions).chatRequestStatus(id).catch(() => null);
+      if (!live || sessionStorage.getItem(key) !== id) return;
+      if (!status || status.state === "dispatching") {
+        timer = setTimeout(() => check(id), 5000);
+        return;
+      }
+      sessionStorage.removeItem(key);
+      if (status.conversationId && (!initialId || initialId === status.conversationId))
+        window.location.replace("/chat/" + status.conversationId);
+    }
+    void check(requestId);
+    return () => { live = false; clearTimeout(timer); };
+  }, [user, initialId]);
+
   // Load a saved thread once. New turns are then added locally as they stream.
   useEffect(() => {
     if (!initialId || !user) return;

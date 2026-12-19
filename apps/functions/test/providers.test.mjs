@@ -297,3 +297,13 @@ test("openai and groq modules call their own endpoints with their own names", as
   assert.equal(OPENAI_ENDPOINT, "https://api.openai.com/v1/chat/completions");
   assert.equal(GROQ_ENDPOINT, "https://api.groq.com/openai/v1/chat/completions");
 });
+
+test("malformed frames fail and EOF without finish stays incomplete", async () => {
+  for (const malformed of [true, false]) {
+    const { impl } = fakeFetch({ sse: malformed ? ["{"] : [chunk("partial")] });
+    const adapter = createOpenAICompatibleAdapter({ name: "openai", endpoint: "https://example.test", apiKey: "k", fetchImpl: impl });
+    const events = collect(adapter.stream(request()));
+    if (malformed) await assert.rejects(events, ProviderStreamError);
+    else assert.equal((await events).at(-1).reason, "other");
+  }
+});

@@ -71,25 +71,13 @@ export const usageRepo = {
     return true;
   },
 
-  /** Gives back a chat that failed before an answer was produced. */
-  async refundChat(uid: string, day: string): Promise<void> {
-    await db
-      .collection("usage_records")
-      .doc(`${uid}_${day}`)
-      .update({ chats: FieldValue.increment(-1) });
-  },
-
-  /**
-   * Records one provider call: the day's token totals, and per model under byModel.<key> the number of
-   * requests, tokens and cost (null without verified pricing). Called once per call, failed or not.
-   */
-  async recordModelUsage(uid: string, day: string, model: UsageModel, tokensIn: number, tokensOut: number): Promise<void> {
+  async recordModelUsage(tx: Transaction, refund: boolean, uid: string, day: string, model: UsageModel, tokensIn: number, tokensOut: number): Promise<void> {
     const ref = db.collection("usage_records").doc(`${uid}_${day}`);
     const k = usageModelKey(model.key);
     const cost = costFor(model, tokensIn, tokensOut);
-    await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
-      if (!snap.exists) return; // consumeChat creates the record first; nothing to add to otherwise
+      if (!snap.exists || snap.get("chats") < 1) throw new Error("Missing quota reservation");
+      if (refund) tx.update(ref, { chats: FieldValue.increment(-1) });
       const prev = snap.get(new FieldPath("byModel", k)) as { costUsd?: number | null } | undefined;
       const nextModelCost = addCost(prev ? prev.costUsd : undefined, cost);
       const nextDayCost = addCost(snap.get("costUsd") as number | null | undefined, cost);
@@ -105,6 +93,5 @@ export const usageRepo = {
         new FieldPath("byModel", k, "tokensOut"), FieldValue.increment(tokensOut),
         new FieldPath("byModel", k, "costUsd"), nextModelCost,
       );
-    });
   },
 };

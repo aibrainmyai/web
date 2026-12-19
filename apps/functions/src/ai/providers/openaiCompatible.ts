@@ -81,7 +81,7 @@ export function createOpenAICompatibleAdapter(options: OpenAICompatibleOptions):
         try {
           event = JSON.parse(payload) as ChatCompletionsEvent;
         } catch {
-          continue;
+          throw new ProviderStreamError(name, "malformed_frame");
         }
         if (event.error) throw new ProviderStreamError(name, event.error.code ?? event.error.type ?? "unknown");
         const choice = event.choices?.[0];

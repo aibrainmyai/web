@@ -15,6 +15,10 @@ import type {
  */
 export function createApiClient(functions: Functions) {
   return {
+    async chatRequestStatus(requestId: string) {
+      const call = httpsCallable<{ requestId: string }, { state: string; conversationId: string | null }>(functions, "chatRequestStatus");
+      return (await call({ requestId })).data;
+    },
     async issueChatRequest() {
       const result = await httpsCallable<{}, { requestId: string }>(functions, "issueChatRequest")({});
       return result.data.requestId;

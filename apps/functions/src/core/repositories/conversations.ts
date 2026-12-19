@@ -110,7 +110,9 @@ export const conversationsRepo = {
   },
 
   /** Saves the assistant's answer. `status: "error"` keeps the partial text of a stream that failed. */
-  async addAssistantMessage(
+  addAssistantMessage(
+    batch: Transaction,
+    answerId: string,
     uid: string,
     cid: string,
     input: {
@@ -124,11 +126,10 @@ export const conversationsRepo = {
       tokensIn: number;
       tokensOut: number;
     },
-  ): Promise<void> {
+  ) {
     const conv = convRef(uid, cid);
     const now = FieldValue.serverTimestamp();
-    const batch = db.batch();
-    batch.create(conv.collection("messages").doc(), {
+    batch.create(conv.collection("messages").doc(answerId), {
       role: "assistant",
       content: input.content,
       attachmentIds: [],
@@ -150,6 +151,5 @@ export const conversationsRepo = {
       lastMessageAt: now,
       updatedAt: now,
     });
-    await batch.commit();
   },
 };
