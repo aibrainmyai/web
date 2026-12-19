@@ -14,6 +14,9 @@ const PROJECT = "demo-myai-e2e";
 assert.equal(process.env.GCLOUD_PROJECT ?? PROJECT, PROJECT, "run through firebase emulators:exec --project demo-myai-e2e");
 assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "FIRESTORE_EMULATOR_HOST must point at the emulator");
 
+assert.match(process.env.FIRESTORE_EMULATOR_HOST, /^(127.0.0.1|localhost):18080$/);
+process.env.FUNCTIONS_EMULATOR = "true";
+process.env.GCLOUD_PROJECT = PROJECT;
 const admin = getFirestore(initAdmin({ projectId: PROJECT }));
 const app = initializeApp({ apiKey: "demo-key", projectId: PROJECT, authDomain: `${PROJECT}.firebaseapp.com` });
 const auth = getAuth(app);
@@ -143,6 +146,7 @@ describe("askAssistant with the mock provider", () => {
     const first = all.find((m) => m.role === "user");
     const retry = await askStream({ question: "ignored on retry", conversationId, retryOf: first.id });
     assert.equal(retry.error, undefined);
+    assert.match(retry.result.answer, /received 1 message/, "later replies are excluded");
     assert.match(retry.result.answer, /capital of Malaysia/, "the saved question was answered, not the new text");
     const after = await messages(conversationId);
     assert.equal(after.length, all.length + 1, "only the answer was added; the question was not saved twice");
@@ -173,6 +177,14 @@ it("replays committed answers and never duplicates terminal writes", async () =>
   assert.deepEqual((await ask()).result, first.result);
   assert.equal((await usage()).chats, count);
   assert.equal((await messages(first.result.conversationId)).length, 2);
+});
+
+it("counts a length-capped answer as partial and excludes it from normal complete replies", async () => {
+  const before = (await usage()).chats;
+  const { error } = await askStream({ question: "#mock-length" });
+  assert.equal(error.details.partial, true);
+  assert.equal((await messages(error.details.conversationId)).at(-1).status, "error");
+  assert.equal((await usage()).chats, before + 1);
 });
 
 it("recovers a lost dispatch once against its original Malaysia day", async () => {
@@ -240,11 +252,67 @@ it("distinguishes known daily cost from missing provider usage", async () => {
   assert.equal(snap.get("missingUsage"), 1);
 });
 
+it("recovers staged evidence after a failed projection and never submits another provider call", async () => {
+  const { stageOutcome, settle } = await import("../../lib/core/repositories/operations.js");
+  const { db } = await import("../../lib/core/firebase.js");
+  const ref = db.doc(`users/${uid}/operations/projection`);
+  const conv = db.doc(`users/${uid}/conversations/projection`);
+  const daily = db.doc(`usage_records/${uid}_20241231`);
+  await daily.set({ uid, chats: 1 });
+  await ref.set({ uid, state: "dispatching", recoverAt: new Date(0), day: "20241231", conversationId: conv.id,
+    userMessageId: "q", answerId: "reply", persona: "hang-tuah",
+    model: { key: "mock:mock", provider: "mock", modelId: "mock", pricing: null } });
+  await stageOutcome(ref, { text: "durable", status: "complete", tokensIn: 1, tokensOut: 2 });
+  await assert.rejects(settle(ref));
+  assert.equal((await daily.get()).get("tokensIn"), undefined);
+  await conv.set({ messageCount: 1 });
+  assert.equal(await settle(ref), true);
+  assert.equal(await settle(ref), false);
+  assert.equal((await conv.collection("messages").doc("reply").get()).get("content"), "durable");
+  assert.equal((await daily.get()).get("tokensIn"), 1);
+});
+
+it("purges only expired identities, preventing replay after cleanup", async () => {
+  const { recoverExpired } = await import("../../lib/core/repositories/operations.js");
+  const requestId = (await httpsCallable(functions, "issueChatRequest")({})).data.requestId;
+  const ref = admin.doc(`users/${uid}/operations/${requestId}`);
+  await ref.update({ purgeAt: new Date(0), expiresAt: new Date(0) });
+  await recoverExpired();
+  assert.equal((await ref.get()).exists, false);
+  assert.equal((await askStream({ requestId, question: "expired" })).error.code, "functions/failed-precondition");
+});
+
+it("applies paid admission to a free account and settles against the reserved day across year end", async () => {
+  const { issueRequest, reserve, operation, settle } = await import("../../lib/core/repositories/operations.js");
+  const service = admin.doc("spending/service");
+  const model = { key: "openai:fixture", provider: "openai", modelId: "fixture", status: "verified",
+    capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+    pricing: { inputPerMTok: 1, outputPerMTok: 1, source: "fixture", checkedOn: "fixture" } };
+  const intent = { question: "synthetic", persona: "hang-tuah" };
+  const clock = new Date("2024-12-31T15:59:59.999Z");
+  const day = admin.doc(`usage_records/${uid}_20241231`);
+  const tomorrow = admin.doc(`usage_records/${uid}_20250101`);
+  await tomorrow.set({ uid, chats: 8 });
+  const { requestId } = await issueRequest(uid);
+  await assert.rejects(reserve(uid, requestId, intent, model, 20, clock), { code: "resource-exhausted" });
+  await service.update({ enabled: true, maxConcurrent: 1 });
+  await reserve(uid, requestId, intent, model, 20, clock);
+  const second = await issueRequest(uid);
+  await assert.rejects(reserve(uid, second.requestId, intent, model, 20, clock), { code: "resource-exhausted" });
+  const before = (await day.get()).get("chats");
+  const op = operation(uid, requestId);
+  await op.update({ recoverAt: new Date(0) });
+  assert.equal(await settle(op), true);
+  assert.equal(await settle(op), false);
+  assert.equal((await day.get()).get("chats"), before - 1);
+  assert.equal((await tomorrow.get()).get("chats"), 8);
+  assert.equal((await service.get()).get("held"), 18192000);
+  assert.equal((await admin.doc(`provider_charges/${requestId}`).get()).get("cost"), null);
+});
+
 it("fences deletion, drains liabilities and cleans only the requested account", async () => {
   assert.match(process.env.FIREBASE_STORAGE_EMULATOR_HOST, /^(127.0.0.1|localhost):19199$/);
   assert.ok(process.env.FIREBASE_AUTH_EMULATOR_HOST);
-  process.env.FUNCTIONS_EMULATOR = "true";
-  process.env.GCLOUD_PROJECT = PROJECT;
   const { getStorage } = await import("firebase-admin/storage");
   const { erase, requestDeletion } = await import("../../lib/core/repositories/deletion.js");
   const { usersRepo } = await import("../../lib/core/repositories/users.js");

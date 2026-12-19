@@ -98,3 +98,9 @@ OpenAI's deprecations page (checked 14 Dec 2026) lists `gpt-5.4-nano` for shutdo
 - Anthropic: `max_tokens` is the shared 8192; on models where thinking is on by default it counts against that limit. Untested until a model is verified.
 - No provider was called live during Milestone 2 work; the mock and fakes cover the code paths.
 - The emulator end-to-end test cannot exercise assignments, because the mock override takes precedence; assignment validation is covered by unit tests.
+
+## Phase 1 spending and recovery
+
+Every real route requires verified pricing and capabilities. Only qualified compatible Chat Completions routes have a cost bound. All current rates remain unavailable. The server-only spending/service record holds enabled, ceiling, spent, held, perMinute and maxConcurrent. Amounts use integer nano-USD, and the cumulative ceiling includes unresolved liabilities from prior days. Set enabled false to stop further paid admission. Never reset held or spent for a date change. No production figures have been selected.
+
+Each intentional generation gets a server-issued request ID. The 24-hour admission/replay window uses server time. Unknown and expired identities fail closed. Retain dispatching operations through recovery and exclude them from automated purges. Only a new user action may start another attempt. For uncertain charges reconcile provider_charges by operation ID with approved provider records using the admin-only reconcileCharge helper. The original daily ledger retains the uncertainty of the contemporaneous measurement. Do not use a missing usage report as evidence of zero cost.

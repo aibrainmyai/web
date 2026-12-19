@@ -436,3 +436,13 @@ Tick these in order. Stop at the first failure.
 - Never commit `.env.local`, service-account JSON files, or the OpenAI key.
 - Do not paste secrets into chat or into GitHub issues.
 - Keep dev and prod as separate projects and separate keys.
+
+## Phase 1 activation gates
+
+Use a demo project and mock override for local acceptance. The web client expects Auth, Firestore, Storage and Functions on the ports in firebase.json. Run the browser test against a demo build with these emulators and Chrome. CI supplies disposable secret placeholders in its fresh checkout. Never overwrite local developer secrets to run tests.
+
+Before advancing a real environment, verify the exact web host, callable region, new collection-group index, Storage permission to check the Firestore deletion marker and the two scheduled workers. Confirm an operator can pause admissions and erasure independently. Record the compatible web, functions, rules and index versions and a tested rollback. Monitor pending settlement age, failed saves, held exposure, deletion retries and attestation failures. Test restoration with synthetic data, preserving deletion markers and unresolved operations.
+
+The approved notice identifiers must match in APPROVED_NOTICE_VERSION and NEXT_PUBLIC_NOTICE_VERSION. Both are pending. Account erasure requires ACCOUNT_ERASURE_APPROVED=true on the backend and NEXT_PUBLIC_ACCOUNT_ERASURE=true at web build time. PAUSE_ACCOUNT_ERASURE=true stops scheduled cleanup. Keep the UID fence through the approved retention window and prevent reuse during recovery. Define backup, log, provider and object version retention before enabling deletion.
+
+Register approved App Check domains and supply NEXT_PUBLIC_APP_CHECK_SITE_KEY for reCAPTCHA Enterprise. The demo emulator skips attestation. APP_CHECK_MODE=monitor is the explicit temporary observation mode for callable rollout. Check missing/invalid/valid rates across supported clients before enforcing. Other values default to enforcement. Firestore and Storage enforcement need separate console configuration and evidence.

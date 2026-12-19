@@ -2,7 +2,7 @@ import { requireActive } from "../core/repositories/lifecycle.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
-import { auth, REGION } from "../core/firebase.js";
+import { auth, REGION, enforceAppCheck } from "../core/firebase.js";
 import { usersRepo } from "../core/repositories/users.js";
 
 // Mirrors bootstrapAccountInput in packages/shared-schemas. The functions build will import the
@@ -16,8 +16,7 @@ const input = z.object({ language: z.enum(["en", "ms", "zh", "ta"]).optional() }
 export const bootstrapAccount = onCall(
   {
     region: REGION,
-    // App Check enforcement is switched on in phase 4 after a monitoring period (PLAN section 6).
-    enforceAppCheck: false,
+    enforceAppCheck,
   },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");

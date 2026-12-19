@@ -1,3 +1,4 @@
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, type Auth } from "firebase/auth";
 import { connectFirestoreEmulator, getFirestore, type Firestore } from "firebase/firestore";
@@ -37,6 +38,13 @@ export function firebase(): FirebaseServices {
         appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
       });
 
+  const siteKey = process.env.NEXT_PUBLIC_APP_CHECK_SITE_KEY;
+  if (typeof window !== "undefined" && siteKey && process.env.NEXT_PUBLIC_USE_EMULATORS !== "true") {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaEnterpriseProvider(siteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  }
   const auth = getAuth(app);
   const db = getFirestore(app);
   const functions = getFunctions(app, FUNCTIONS_REGION);

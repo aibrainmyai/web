@@ -69,7 +69,8 @@ export const askAssistantInput = z
       .optional(),
     firstName: z.string().trim().max(40).optional(),
   })
-  .strict();
+  .strict()
+  .refine(d => !d.retryOf || !!d.conversationId, "retryOf needs conversationId");
 export type AskAssistantInput = z.infer<typeof askAssistantInput>;
 
 export const askAssistantOutput = z.object({ conversationId: z.string(), answer: z.string() });
@@ -92,6 +93,7 @@ export type AskAssistantErrorKind =
   | "stream"
   | "unknown"
   | "empty"
+  | "consent_required"
   | "not_configured"
   | "assignment_invalid";
 

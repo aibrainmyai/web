@@ -244,6 +244,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     } catch (err) {
       if (controller.signal.aborted) return;
       const { message, details } = describeError(err);
+      if (details.outcome || details.kind) sessionStorage.removeItem("myai.request." + user.uid);
       if (details.conversationId) adopt(details.conversationId);
       // A refusal is the provider's decision, not a failure: show it in the reply, keep none of the
       // text that streamed before it (the server saved none), and offer no other persona.

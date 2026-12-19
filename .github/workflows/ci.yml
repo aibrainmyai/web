@@ -22,6 +22,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm --filter @myai/functions build
       - run: pnpm --filter @myai/functions test            # provider, registry, usage, error and health units (no network)
+      - name: Supply demo-only emulator placeholders
+        run: |
+          cat > apps/functions/.secret.local <<'DUMMY'
+          GROQ_API_KEY=not-configured
+          OPENAI_API_KEY=not-configured
+          DUMMY
       - run: pnpm --filter @myai/functions test:emulator   # askAssistant end to end in the emulator with the mock provider
       - run: pnpm --filter @myai/web build   # uses the demo values from .env.example, no real project needed
         env:
@@ -32,3 +38,11 @@ jobs:
           NEXT_PUBLIC_FIREBASE_APP_ID: demo-app-id
           NEXT_PUBLIC_USE_EMULATORS: "true"
       - run: pnpm test:rules
+      - name: Exercise chat and account lifecycle in Chrome
+        env:
+          AI_PROVIDER_OVERRIDE: mock
+          NEXT_PUBLIC_USE_EMULATORS: "true"
+        run: |
+          npm install --prefix "$RUNNER_TEMP/myai-browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          export MYAI_PLAYWRIGHT="$RUNNER_TEMP/myai-browser/node_modules/playwright/index.mjs"
+          pnpm exec firebase emulators:exec --project demo-myai --only auth,firestore,storage,functions 'node apps/functions/scripts/seed-plans.mjs --emulator && node apps/web/test/phase1.mjs'

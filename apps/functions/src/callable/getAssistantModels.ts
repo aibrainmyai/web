@@ -1,7 +1,9 @@
 import { requireActive } from "../core/repositories/lifecycle.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { z } from "zod";
-import { REGION } from "../core/firebase.js";
+import { REGION, enforceAppCheck } from "../core/firebase.js";
+import { upperBound } from "../core/repositories/budget.js";
+import { MODELS } from "../ai/registry.js";
 import { plansRepo } from "../core/repositories/plans.js";
 import { aiConfigRepo } from "../core/repositories/aiConfig.js";
 import { PERSONA_IDS } from "../assistant/personas.js";
@@ -23,7 +25,7 @@ export const getAssistantModels = onCall<unknown, Promise<Result>>(
     region: REGION,
     // The keys are read only to tell which provider is configured; they are never returned.
     secrets: PROVIDER_SECRETS,
-    enforceAppCheck: false,
+    enforceAppCheck,
   },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
@@ -34,6 +36,14 @@ export const getAssistantModels = onCall<unknown, Promise<Result>>(
     const assignments: Record<string, string | null> = {};
     for (const p of PERSONA_IDS) assignments[p] = await aiConfigRepo.assignmentFor(p);
 
-    return { models: describeModels(PERSONA_IDS, assignments, providerKeys(), plan.allowedModels) };
+    const models = describeModels(PERSONA_IDS, assignments, providerKeys(), plan.allowedModels);
+    for (const item of models) {
+      const model = MODELS.find(m => m.provider === item.provider && m.modelId === item.modelId);
+      if (item.available && !item.mock && (!model || !upperBound(model))) {
+        item.available = false;
+        item.problem = "not_configured";
+      }
+    }
+    return { models };
   },
 );

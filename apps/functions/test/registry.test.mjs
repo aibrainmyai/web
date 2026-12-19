@@ -163,3 +163,17 @@ test("mock: tags rehearse each outcome", async () => {
   );
   assert.ok(textOf(seen).startsWith("[MOCK]"));
 });
+
+import { attestationRequired } from "../lib/core/firebase.js";
+import { PERSONA_IDS, systemPrompt } from "../lib/assistant/personas.js";
+
+test("attestation defaults closed outside demo emulators and persona prompts isolate profile strings", () => {
+  assert.equal(attestationRequired(EMU), false);
+  assert.equal(attestationRequired(PROD), true);
+  assert.equal(attestationRequired({ ...PROD, FUNCTIONS_EMULATOR: "true" }), true);
+  assert.equal(attestationRequired({ ...PROD, APP_CHECK_MODE: "monitor" }), false);
+  assert.equal(attestationRequired({ ...PROD, APP_CHECK_MODE: "invalid" }), true);
+  const prompts = PERSONA_IDS.map(id => systemPrompt(id, "untrusted-display-name"));
+  assert.equal(new Set(prompts).size, 3);
+  for (const prompt of prompts) assert.ok(!prompt.includes("untrusted-display-name"));
+});

@@ -3,7 +3,7 @@ import { getStorage } from "firebase-admin/storage";
 import { HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { auth, db } from "../firebase.js";
-import { isLocalEmulator } from "../../ai/registry.js";
+import { isLocalEmulator, runtimeProject } from "../../ai/registry.js";
 import { deletion } from "./lifecycle.js";
 import { settle } from "./operations.js";
 
@@ -50,7 +50,7 @@ export async function erase(uid: string) {
     for (const doc of pending.docs) await settle(doc.ref);
     return;
   }
-  const bucket = getStorage().bucket(isLocalEmulator() ? "demo-myai-e2e.appspot.com" : undefined);
+  const bucket = getStorage().bucket(isLocalEmulator() ? `${runtimeProject()}.appspot.com` : undefined);
   const [files] = await bucket.getFiles({ prefix: `users/${uid}/`, maxResults: 100, autoPaginate: false });
   if (files.length) {
     await Promise.all(files.map(file => file.delete({ ignoreNotFound: true })));

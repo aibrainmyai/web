@@ -79,7 +79,7 @@ export const usageRepo = {
     const ref = db.doc(`usage_records/${uid}_${day}`);
     const snap = await tx.get(ref);
     const used = (snap.get("chats") as number | undefined) ?? 0;
-    if (used >= limit) return false;
+    if (!validCount(limit) || !validCount(used) || used >= limit) return false;
     if (snap.exists) tx.update(ref, { chats: FieldValue.increment(1) });
     else
       tx.create(ref, {

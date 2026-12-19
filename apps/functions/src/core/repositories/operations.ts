@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
-import { requireActive } from "./lifecycle.js";
+import { deletion, requireActive } from "./lifecycle.js";
 import { db } from "../firebase.js";
 import { requireConsent } from "./consent.js";
 import { conversationsRepo } from "./conversations.js";
@@ -23,7 +23,8 @@ export async function issueRequest(uid: string) {
     const count = last.get("minute") === minute ? last.get("count") : 0;
     if (count >= 20) throw new HttpsError("resource-exhausted", "Please wait before sending again.");
     tx.set(counter, { minute, count: count + 1 });
-    tx.create(ref, { state: "issued", expiresAt: Timestamp.fromMillis(now + 86400000) });
+    const expiresAt = Timestamp.fromMillis(now + 86400000);
+    tx.create(ref, { state: "issued", expiresAt, purgeAt: expiresAt });
   });
   return { requestId: ref.id };
 }
@@ -63,7 +64,7 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
       hold: budget?.hold ?? null,
       uid, day, identity, conversationId, userMessageId, answerId, persona: intent.persona,
       model: { key: model.key, provider: model.provider, modelId: model.modelId, pricing: model.pricing },
-      state: "dispatching", recoverAt: Timestamp.fromMillis(now.getTime() + 240000),
+      state: "dispatching", purgeAt: FieldValue.delete(), recoverAt: Timestamp.fromMillis(now.getTime() + 240000),
     });
   });
   return { conversationId, userMessageId, day };
@@ -103,16 +104,27 @@ export async function checkpoint(ref: DocumentReference, text: string) {
   });
 }
 
+// Stage terminal evidence separately so a failed projection can be completed without another model call.
+export async function stageOutcome(ref: DocumentReference, result: Outcome) {
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (snap.get("state") !== "dispatching" || snap.get("terminal")) return;
+    await requireActive(snap.get("uid"), tx);
+    tx.update(ref, { terminal: result, draft: FieldValue.delete() });
+  });
+}
+
 // Only the dispatch claim can transition to settled. No provider activity in this transaction.
 export async function settle(ref: DocumentReference, outcome?: Outcome) {
   return db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     if (snap.get("state") !== "dispatching") return false;
     const { uid, day, model, userMessageId, conversationId, answerId, persona } = snap.data()!;
-    if (outcome) await requireActive(uid, tx);
+    const deleting = (await tx.get(deletion(uid))).exists;
+    if (deleting && outcome) throw new HttpsError("permission-denied", "Account deletion requested.");
     if (!outcome && snap.get("recoverAt").toMillis() > Date.now()) return false;
     // A draft could have preceded a refusal. Never publish it without a terminal provider outcome.
-    const result: Outcome = outcome ?? {
+    const result: Outcome = snap.get("terminal") ?? outcome ?? {
       text: "", status: "error", tokensIn: null, tokensOut: null,
       error: { message: "The turn was interrupted. Your chat quota was restored.", details: { conversationId, userMessageId } },
     };
@@ -122,6 +134,12 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
       ...(result.cachedInput === undefined ? {} : { cachedInput: result.cachedInput }),
       ...(result.reasoning === undefined ? {} : { reasoning: result.reasoning }),
     };
+    if (deleting) {
+      // Cleanup owns this record. Quarantine any potential charge without publishing a late reply.
+      if (snap.get("hold")) settleHold(tx, uid, ref.id, snap.get("hold"), null, model.key, day);
+      tx.delete(ref);
+      return true;
+    }
     const cost = await usageRepo.recordModelUsage(tx, refund, uid, day, model, meter);
     if (snap.get("hold")) settleHold(tx, uid, ref.id, snap.get("hold"), cost, model.key, day);
     if (!refund) conversationsRepo.addAssistantMessage(tx, answerId, uid, conversationId, {
@@ -130,9 +148,10 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
       modelId: model.modelId, persona, tokensIn: result.tokensIn, tokensOut: result.tokensOut,
     });
     tx.update(ref, {
+      purgeAt: Timestamp.fromMillis(Date.now() + 86400000),
       meter, costNanoUsd: cost, currency: "USD",
       state: "settled", settledAt: FieldValue.serverTimestamp(), status: result.status,
-      error: result.error ?? null, refunded: refund, ambiguous: !outcome,
+      error: result.error ?? null, refunded: refund, ambiguous: !outcome && !snap.get("terminal"), terminal: FieldValue.delete(),
       recoverAt: FieldValue.delete(), draft: FieldValue.delete(),
     });
     return true;
@@ -140,6 +159,10 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
 }
 
 export async function recoverExpired() {
+  const expired = await db.collectionGroup("operations").where("purgeAt", "<=", Timestamp.now()).limit(250).get();
+  // Version preconditions protect any ticket admitted while this page was being read.
+  const removed = await Promise.allSettled(expired.docs.map(doc => doc.ref.delete({ lastUpdateTime: doc.updateTime })));
   const stale = await db.collectionGroup("operations").where("recoverAt", "<=", Timestamp.now()).limit(100).get();
-  for (const doc of stale.docs) await settle(doc.ref);
+  const outcomes = await Promise.allSettled(stale.docs.map(doc => settle(doc.ref)));
+  if ([...removed, ...outcomes].some(result => result.status === "rejected")) throw new Error("Unsettled chat operations remain");
 }

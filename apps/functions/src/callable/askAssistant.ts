@@ -1,9 +1,10 @@
-import { reserve, operation, checkpoint, replay, settle, type Outcome } from "../core/repositories/operations.js";
+import { reserve, operation, checkpoint, stageOutcome, replay, settle, type Outcome } from "../core/repositories/operations.js";
+import { requireActive } from "../core/repositories/lifecycle.js";
 import { requireConsent } from "../core/repositories/consent.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
-import { REGION } from "../core/firebase.js";
+import { REGION, enforceAppCheck } from "../core/firebase.js";
 import { plansRepo } from "../core/repositories/plans.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
@@ -20,7 +21,7 @@ import { classifyFailure, failureMessage, PARTIAL_MESSAGE, REFUSED_MESSAGE } fro
  *
  * - Provider keys live only in Secret Manager (GROQ_API_KEY, OPENAI_API_KEY) and never reach the browser.
  * - The provider and model come from the registry (ai/registry.ts). Groq answers only on development
- *   projects and in the emulator; elsewhere OpenAI's Milestone 1 model is used. There is no fallback
+ *   projects and in the emulator. Every real route requires verified limits and pricing. There is no fallback
  *   model or provider; users/{uid}.preferredModelId is ignored here.
  * - One daily chat is counted before the provider call. It is refunded only if the call fails before the
  *   first token. After that, the partial answer is saved with status "error" and the chat stays counted.
@@ -61,13 +62,16 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     secrets: PROVIDER_SECRETS,
     timeoutSeconds: 180,
     maxInstances: 10,
-    // App Check enforcement is switched on in phase 4 after a monitoring period (PLAN section 6).
-    enforceAppCheck: false,
+    enforceAppCheck,
   },
   async (request, response) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
     const parsed = input.safeParse(request.data ?? {});
-    if (!parsed.success) throw new HttpsError("invalid-argument", "Invalid request.");
+    if (!parsed.success) {
+      if (!request.data || typeof request.data !== "object" || !("requestId" in request.data))
+        throw new HttpsError("failed-precondition", "Refresh MyAI to start a new chat request.");
+      throw new HttpsError("invalid-argument", "Invalid request.");
+    }
 
     const deadline = Date.now() + 150_000;
     await requireConsent(request.auth.uid);
@@ -126,6 +130,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       }
     }
     await send({ type: "meta", conversationId, userMessageId });
+    await requireActive(uid);
 
     let text = "";
     let tokensIn: number | null = null;
@@ -173,7 +178,11 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     }
 
     const details = { conversationId, userMessageId, model: modelId };
-    const result: Outcome = { text, tokensIn, tokensOut, cachedInput, reasoning, status: "complete" };
+    const result: Outcome = {
+      text, tokensIn, tokensOut, status: "complete",
+      ...(cachedInput === undefined ? {} : { cachedInput }),
+      ...(reasoning === undefined ? {} : { reasoning }),
+    };
     let health: HealthOutcome = { result: "ok" };
     if (finish === "refusal") {
       result.text = "";
@@ -196,6 +205,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     }
 
     try {
+      await stageOutcome(ref, result);
       if (!(await settle(ref, result))) {
         const stored = await replay(uid, requestId, { ...parsed.data, persona });
         if (stored) return stored;

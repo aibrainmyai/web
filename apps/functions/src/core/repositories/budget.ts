@@ -12,7 +12,7 @@ export function upperBound(model: ModelEntry) {
   const { pricing, capabilities } = model;
   if (!pricing || !capabilities || !pricing.checkedOn || !pricing.source ||
       !validCount(capabilities.contextTokens) || !capabilities.contextTokens ||
-      capabilities.maxOutputTokens < MAX_OUTPUT_TOKENS ||
+      !validCount(capabilities.maxOutputTokens) || capabilities.maxOutputTokens < MAX_OUTPUT_TOKENS ||
       !["openai", "groq"].includes(model.provider)) return null;
   const tokensIn = capabilities.contextTokens;
   const cachedInput = (pricing.cachedInputPerMTok ?? 0) > pricing.inputPerMTok ? tokensIn : 0;
