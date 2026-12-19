@@ -9,16 +9,32 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
     }
 
+    function changed(field) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny([field]);
+    }
+    function stringField(field, max) {
+      return request.resource.data[field] is string && request.resource.data[field].size() > 0
+        && request.resource.data[field].size() <= max;
+    }
+
     match /users/{uid} {
       allow read: if isOwner(uid);
       allow update: if isOwner(uid)
         && onlyChanges(['displayName', 'photoURL', 'language', 'preferredModelId', 'memoryEnabled', 'updatedAt'])
+        && (!changed("displayName") || stringField("displayName", 60))
+        && (!changed("photoURL") || request.resource.data.photoURL == null || stringField("photoURL", 2048))
+        && (!changed("preferredModelId") || request.resource.data.preferredModelId == null || stringField("preferredModelId", 128))
+        && (!changed("language") || request.resource.data.language in ["ms","en","zh","ta"])
+        && (!changed("memoryEnabled") || request.resource.data.memoryEnabled is bool)
         && request.resource.data.updatedAt == request.time;
       allow create, delete: if false;   // bootstrapAccount creates, deleteAccount deletes
 
       match /conversations/{cid} {
         allow read: if isOwner(uid);
-        allow update: if isOwner(uid) && onlyChanges(['title', 'archived', 'updatedAt']);
+        allow update: if isOwner(uid) && onlyChanges(['title', 'archived', 'updatedAt'])
+          && (!changed("title") || stringField("title", 120))
+          && (!changed("archived") || request.resource.data.archived is bool)
+          && request.resource.data.updatedAt == request.time;
         allow create, delete: if false;
         match /messages/{mid} {
           allow read: if isOwner(uid);
@@ -37,12 +53,8 @@ service cloud.firestore {
         allow create, update: if isOwner(uid)
           && request.resource.data.keys().hasOnly(['fcmToken', 'platform', 'lastSeenAt']);
       }
-      match /consents/{type} {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid)
-          && request.resource.data.keys().hasOnly(['version', 'acceptedAt']);
-        allow update, delete: if false;
-      }
+      match /consents/{type} { allow read: if isOwner(uid); }
+      match /receipts/{version} { allow read: if isOwner(uid); }
     }
 
     match /subscriptions/{uid}     { allow read: if isOwner(uid); allow write: if false; }

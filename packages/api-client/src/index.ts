@@ -15,6 +15,9 @@ import type {
  */
 export function createApiClient(functions: Functions) {
   return {
+    async acceptConsent(version: string) {
+      await httpsCallable(functions, "acceptConsent")({ version, accepted: true });
+    },
     async bootstrapAccount(input: BootstrapAccountInput = {}): Promise<BootstrapAccountOutput> {
       const call = httpsCallable<BootstrapAccountInput, BootstrapAccountOutput>(functions, "bootstrapAccount");
       const res = await call(input);

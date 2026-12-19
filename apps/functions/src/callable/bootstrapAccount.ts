@@ -38,7 +38,7 @@ export const bootstrapAccount = onCall(
 
     if (!token.role) {
       const user = await auth.getUser(uid);
-      await auth.setCustomUserClaims(uid, { ...(user.customClaims ?? {}), role: "user" });
+      if (!user.customClaims?.role) await auth.setCustomUserClaims(uid, { ...(user.customClaims ?? {}), role: "user" });
     }
 
     // Never log message text or personal data; uid only (PLAN section 14).

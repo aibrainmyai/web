@@ -81,6 +81,11 @@ describe("conversations and messages", () => {
     await assertFails(getDoc(doc(bob(), "users/alice/conversations/c1/messages/m1")));
     await assertFails(getDoc(doc(anon(), "users/alice/conversations/c1/messages/m1")));
   });
+  it("rejects malformed owner edits", async () => {
+    await assertFails(updateDoc(doc(alice(), "users/alice"), { language: 1, updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(alice(), "users/alice/conversations/c1"), { title: 1, updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(alice(), "users/alice/conversations/c1"), { title: "stale" }));
+  });
   it("owner may rename and archive only", async () => {
     await assertSucceeds(updateDoc(doc(alice(), "users/alice/conversations/c1"), { title: "New", archived: true, updatedAt: serverTimestamp() }));
     await assertFails(updateDoc(doc(alice(), "users/alice/conversations/c1"), { modelId: "astra" }));
@@ -119,9 +124,10 @@ describe("other user data", () => {
     await assertFails(setDoc(doc(bob(), "users/alice/devices/dev4"), { fcmToken: "t", platform: "ios", lastSeenAt: 1 }));
     await assertSucceeds(deleteDoc(doc(alice(), "users/alice/devices/dev1")));
   });
-  it("consents: create once with version and acceptedAt, never edit", async () => {
+  it("only the server writes legacy or current receipts", async () => {
     const c = (id) => doc(alice(), `users/alice/consents/${id}`);
-    await assertSucceeds(setDoc(c("terms-2026-11"), { version: "2026-11", acceptedAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(alice(), "users/alice/receipts/demo-v1"), { acceptedAt: serverTimestamp() }));
+    await assertFails(setDoc(c("terms-2026-11"), { version: "2026-11", acceptedAt: serverTimestamp() }));
     await assertSucceeds(getDoc(c("terms-2026-11")));
     await assertFails(setDoc(c("terms-2026-11"), { version: "other", acceptedAt: serverTimestamp() }));
     await assertFails(setDoc(c("privacy-2026-11"), { version: "2026-11", acceptedAt: serverTimestamp(), extra: 1 }));
@@ -178,8 +184,10 @@ describe("storage: users/{uid}/attachments/{fileId}", () => {
   const bytes = new Uint8Array([1, 2, 3]);
   const storage = (uid) => env.authenticatedContext(uid).storage();
   const png = { contentType: "image/png" };
-  it("owner uploads allowed types; others and signed-out cannot", async () => {
-    await assertSucceeds(uploadBytes(ref(storage("alice"), "users/alice/attachments/f1"), bytes, png));
+  it("existing owner reads survive, all new uploads closed", async () => {
+    await env.withSecurityRulesDisabled(ctx => uploadBytes(ref(ctx.storage(), "users/alice/attachments/old"), bytes, png));
+    await assertSucceeds(getBytes(ref(storage("alice"), "users/alice/attachments/old")));
+    await assertFails(uploadBytes(ref(storage("alice"), "users/alice/attachments/f1"), bytes, png));
     await assertFails(uploadBytes(ref(storage("bob"), "users/alice/attachments/f2"), bytes, png));
     await assertFails(uploadBytes(ref(env.unauthenticatedContext().storage(), "users/alice/attachments/f3"), bytes, png));
   });

@@ -29,7 +29,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       </div>
     );
   if (!profile) return <Spinner label="Setting up your account" />;
-  return <ConsentGate uid={user.uid}>{children}</ConsentGate>;
+  return <ConsentGate key={user.uid} uid={user.uid}>{children}</ConsentGate>;
 }
 
 /**
@@ -45,13 +45,13 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
     let live = true;
     hasCurrentConsents(uid)
       .then((ok) => live && setState(ok ? "ok" : "needed"))
-      .catch(() => live && setState("needed"));
+      .catch(() => live && setError("Cannot verify the current notices. Reload to try again."));
     return () => {
       live = false;
     };
   }, [uid]);
 
-  if (state === "checking") return <Spinner />;
+  if (state === "checking") return error ? <Notice tone="error">{error}</Notice> : <Spinner />;
   if (state === "ok") return <>{children}</>;
 
   return (

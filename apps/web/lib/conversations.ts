@@ -26,7 +26,7 @@ export function useConversations(uid: string | undefined, max = 20) {
       q,
       (snap) => {
         setError(undefined);
-        setItems(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Conversation) })));
+        setItems(snap.docs.map((d) => ({ ...(d.data() as Conversation), id: d.id, title: typeof d.get("title") === "string" ? d.get("title") : "Untitled" })));
       },
       () => {
         setItems([]);

@@ -1,3 +1,4 @@
+import { requireConsent } from "../core/repositories/consent.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
@@ -66,6 +67,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const parsed = input.safeParse(request.data ?? {});
     if (!parsed.success) throw new HttpsError("invalid-argument", "Invalid request.");
 
+    await requireConsent(request.auth.uid);
     const persona = parsed.data.persona ?? DEFAULT_PERSONA;
     // ai_config/assignments: null (on hold) means the default route; a bad assignment fails, never falls back.
     const assignment = await aiConfigRepo.assignmentFor(persona);

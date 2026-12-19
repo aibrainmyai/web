@@ -75,7 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         unsubscribe = onSnapshot(
           userRef,
           (s) => setProfile(s.exists() ? (s.data() as UserProfile) : null),
-          () => setProfile(null),
+          () => setBootstrapError("Could not load your profile. Please try again."),
         );
       } catch {
         if (!cancelled) setBootstrapError("We could not set up your account. Check your connection and try again.");

@@ -57,6 +57,14 @@ before(async () => {
 
 describe("askAssistant with the mock provider", () => {
   let conversationId;
+  it("requires a current server receipt before admission", async () => {
+    const accept = httpsCallable(functions, "acceptConsent");
+    await admin.doc(`users/${uid}/consents/terms-2026-11`).set({ version: "2026-11" });
+    assert.equal((await askStream({ question: "hello" })).error.details.kind, "consent_required");
+    assert.equal(await usage(), undefined);
+    await assert.rejects(accept({ version: "old", accepted: true }));
+    await Promise.all([1, 2].map(() => accept({ version: "demo-v1", accepted: true })));
+  });
 
   it("getAssistantModels shows the mock for every persona, read-only", async () => {
     const { data } = await httpsCallable(functions, "getAssistantModels")({});
