@@ -194,3 +194,48 @@ it("recovers a lost dispatch once against its original Malaysia day", async () =
   assert.equal((await ref.get()).get("draft"), undefined);
   assert.equal((await admin.doc(`usage_records/${uid}_20260101`).get()).exists, false);
 });
+
+it("serializes paid holds across accounts, preserves uncertain costs and reconciles once", async () => {
+  const { db } = await import("../../lib/core/firebase.js");
+  const { prepareHold, reconcileCharge, settleHold } = await import("../../lib/core/repositories/budget.js");
+  const service = db.doc("spending/service");
+  const model = { provider: "openai", capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+    pricing: { inputPerMTok: 1, outputPerMTok: 1, source: "fixture", checkedOn: "fixture" } };
+  const reserve = name => db.runTransaction(async tx => {
+    const budget = await prepareHold(tx, name, model, new Date());
+    budget.apply();
+    return name;
+  });
+  await assert.rejects(reserve("free"));
+  await service.set({ enabled: true, ceiling: 18192000, spent: 0, held: 0, maxConcurrent: 1, perMinute: 3 });
+  const results = await Promise.allSettled(["free","pro","other"].map(reserve));
+  const winners = results.filter(x => x.status === "fulfilled");
+  assert.equal(winners.length, 1);
+  const owner = winners[0].value;
+  await db.runTransaction(async tx => settleHold(tx, owner, "uncertain", 18192000, null, "fixture", "20251231"));
+  assert.equal((await db.doc(`users/${owner}/controls/paid`).get()).get("active"), 0);
+  await assert.rejects(reserve("next"));
+  await Promise.all([reconcileCharge("uncertain", 1200), reconcileCharge("uncertain", 1200)]);
+  assert.equal((await service.get()).get("held"), 0);
+  assert.equal((await service.get()).get("spent"), 1200);
+  await service.update({ enabled: false, ceiling: 99999999 });
+  await assert.rejects(reserve("next"));
+});
+
+it("distinguishes known daily cost from missing provider usage", async () => {
+  const { usageRepo } = await import("../../lib/core/repositories/usage.js");
+  const { db } = await import("../../lib/core/firebase.js");
+  const model = { key: "fixture:test", provider: "fixture", modelId: "test", pricing: { inputPerMTok: 2, outputPerMTok: 1 } };
+  const record = db.doc("usage_records/test_20251230");
+  const run = async tokensIn => {
+    await db.runTransaction(tx => usageRepo.reserve(tx, "test", "20251230", 2));
+    await db.runTransaction(tx => usageRepo.recordModelUsage(tx, false, "test", "20251230", model, {tokensIn, tokensOut: 1}));
+  };
+  await run(1);
+  assert.equal((await record.get()).get("costUsd"), 0.000003);
+  await run(null);
+  const snap = await record.get();
+  assert.equal(snap.get("costUsd"), null);
+  assert.equal(snap.get("knownNanoUsd"), 3000);
+  assert.equal(snap.get("missingUsage"), 1);
+});

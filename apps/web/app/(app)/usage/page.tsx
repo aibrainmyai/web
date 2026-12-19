@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
 import type { Plan, UsageRecord } from "@myai/shared-types";
+import { collection, getDocs, query, where, documentId } from "firebase/firestore";
 import { firebase } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
 import { Card, Notice, Spinner } from "@/components/ui";
@@ -24,6 +25,7 @@ function todayKey() {
 export default function UsagePage() {
   const { user, profile } = useAuth();
   const [plan, setPlan] = useState<Plan | null | undefined>(undefined);
+  const [readError, setReadError] = useState(false);
   const [usage, setUsage] = useState<UsageRecord | null>(null);
 
   useEffect(() => {
@@ -32,12 +34,15 @@ export default function UsagePage() {
     getDoc(doc(db, "plans", profile.planId))
       .then((s) => setPlan(s.exists() ? (s.data() as Plan) : null))
       .catch(() => setPlan(null));
-    // A missing record is refused by the rules (resource is null), which simply means no usage today.
-    getDoc(doc(db, "usage_records", `${user.uid}_${todayKey()}`))
-      .then((s) => setUsage(s.exists() ? (s.data() as UsageRecord) : null))
-      .catch(() => setUsage(null));
+    setReadError(false);
+    const today = query(collection(db, "usage_records"), where("uid", "==", user.uid),
+      where(documentId(), "==", `${user.uid}_${todayKey()}`));
+    getDocs(today)
+      .then(s => setUsage((s.docs[0]?.data() as UsageRecord | undefined) ?? null))
+      .catch(() => setReadError(true));
   }, [user, profile]);
 
+  if (readError) return <Notice tone="error">Could not verify usage. Reload to try again.</Notice>;
   if (plan === undefined) return <Spinner label="Loading usage" />;
 
   return (

@@ -26,7 +26,7 @@ export interface OpenAICompatibleOptions {
 
 type ChatCompletionsEvent = {
   choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } } | null;
   error?: { code?: string | null; type?: string | null };
 };
 
@@ -89,7 +89,15 @@ export function createOpenAICompatibleAdapter(options: OpenAICompatibleOptions):
         if (delta) yield { type: "text", text: delta };
         if (choice?.finish_reason) finish = choice.finish_reason;
         if (event.usage) {
-          yield { type: "usage", inputTokens: event.usage.prompt_tokens ?? 0, outputTokens: event.usage.completion_tokens ?? 0 };
+          const cached = event.usage.prompt_tokens_details?.cached_tokens;
+          const reasoning = event.usage.completion_tokens_details?.reasoning_tokens;
+          yield {
+            type: "usage",
+            inputTokens: event.usage.prompt_tokens ?? null,
+            outputTokens: event.usage.completion_tokens ?? null,
+            ...(cached === undefined ? {} : { cachedInput: cached }),
+            ...(reasoning === undefined ? {} : { reasoning }),
+          };
         }
       }
       yield { type: "finish", reason: finishReason(finish) };

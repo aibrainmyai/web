@@ -13,7 +13,7 @@ export type UsageModel = {
   key: string;
   provider: string;
   modelId: string;
-  pricing: { inputPerMTok: number; outputPerMTok: number } | null;
+  pricing: { inputPerMTok: number; cachedInputPerMTok?: number; outputPerMTok: number } | null;
 };
 
 /**
@@ -30,10 +30,35 @@ export function usageModelKey(key: string): string {
   return key.replace(/:/, "__").replace(/[^A-Za-z0-9_.-]/g, "_");
 }
 
-/** USD for these tokens, or null when the model has no verified pricing. */
+export type Meter = {
+  tokensIn: number | null;
+  tokensOut: number | null;
+  cachedInput?: number;
+  reasoning?: number;
+};
+
+export function validCount(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+
+// USD per million tokens times 1,000 is nano-USD per token. Reject unsupported precision.
+export function nanoCost(model: UsageModel, meter: Meter): number | null {
+  const price = model.pricing;
+  const { tokensIn, tokensOut } = meter;
+  if (!price || !validCount(tokensIn) || !validCount(tokensOut)) return null;
+  const cached = price.cachedInputPerMTok === undefined ? 0 : meter.cachedInput;
+  if (!validCount(cached) || cached > tokensIn) return null;
+  const input = price.inputPerMTok * 1000;
+  const output = price.outputPerMTok * 1000;
+  const cache = (price.cachedInputPerMTok ?? price.inputPerMTok) * 1000;
+  if (![input, output, cache].every(validCount)) return null;
+  const total = (tokensIn - cached) * input + cached * cache + tokensOut * output;
+  return validCount(total) ? total : null;
+}
+
 export function costFor(model: UsageModel, tokensIn: number, tokensOut: number): number | null {
-  if (!model.pricing) return null;
-  return (tokensIn * model.pricing.inputPerMTok + tokensOut * model.pricing.outputPerMTok) / 1_000_000;
+  const nano = nanoCost(model, { tokensIn, tokensOut });
+  return nano === null ? null : nano / 1e9;
 }
 
 /** Usage day in Malaysia time, so limits reset at local midnight. */
@@ -52,46 +77,52 @@ export const usageRepo = {
   /** Counts one chat if the user is under `limit` today. Returns false when the limit is reached. */
   async reserve(tx: Transaction, uid: string, day: string, limit: number) {
     const ref = db.doc(`usage_records/${uid}_${day}`);
-      const snap = await tx.get(ref);
-      const used = (snap.get("chats") as number | undefined) ?? 0;
-      if (used >= limit) return false;
-      if (snap.exists) tx.update(ref, { chats: FieldValue.increment(1) });
-      else
-        tx.create(ref, {
-          uid,
-          chats: 1,
-          drafts: 0,
-          lessons: 0,
-          workRuns: 0,
-          searches: 0,
-          tokensIn: 0,
-          tokensOut: 0,
-          costUsd: null,
-        });
+    const snap = await tx.get(ref);
+    const used = (snap.get("chats") as number | undefined) ?? 0;
+    if (used >= limit) return false;
+    if (snap.exists) tx.update(ref, { chats: FieldValue.increment(1) });
+    else
+      tx.create(ref, {
+        uid,
+        chats: 1,
+        drafts: 0,
+        lessons: 0,
+        workRuns: 0,
+        searches: 0,
+        tokensIn: 0,
+        tokensOut: 0,
+        schemaVersion: 2, knownNanoUsd: 0, unknownCalls: 0, costUsd: 0,
+      });
     return true;
   },
 
-  async recordModelUsage(tx: Transaction, refund: boolean, uid: string, day: string, model: UsageModel, tokensIn: number, tokensOut: number): Promise<void> {
-    const ref = db.collection("usage_records").doc(`${uid}_${day}`);
-    const k = usageModelKey(model.key);
-    const cost = costFor(model, tokensIn, tokensOut);
-      const snap = await tx.get(ref);
-      if (!snap.exists || snap.get("chats") < 1) throw new Error("Missing quota reservation");
-      if (refund) tx.update(ref, { chats: FieldValue.increment(-1) });
-      const prev = snap.get(new FieldPath("byModel", k)) as { costUsd?: number | null } | undefined;
-      const nextModelCost = addCost(prev ? prev.costUsd : undefined, cost);
-      const nextDayCost = addCost(snap.get("costUsd") as number | null | undefined, cost);
-      tx.update(
-        ref,
-        "tokensIn", FieldValue.increment(tokensIn),
-        "tokensOut", FieldValue.increment(tokensOut),
-        "costUsd", nextDayCost,
-        new FieldPath("byModel", k, "provider"), model.provider,
-        new FieldPath("byModel", k, "modelId"), model.modelId,
-        new FieldPath("byModel", k, "requests"), FieldValue.increment(1),
-        new FieldPath("byModel", k, "tokensIn"), FieldValue.increment(tokensIn),
-        new FieldPath("byModel", k, "tokensOut"), FieldValue.increment(tokensOut),
-        new FieldPath("byModel", k, "costUsd"), nextModelCost,
-      );
+  async recordModelUsage(tx: Transaction, refund: boolean, uid: string, day: string, model: UsageModel, meter: Meter) {
+    const ref = db.doc(`usage_records/${uid}_${day}`);
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.get("chats") < 1) throw new Error("Missing quota reservation");
+    const key = usageModelKey(model.key);
+    const cost = nanoCost(model, meter);
+    const totals = (prev: FirebaseFirestore.DocumentData | undefined) => {
+      const legacy = prev && prev.schemaVersion !== 2;
+      const knownNanoUsd = (prev?.knownNanoUsd ?? 0) + (cost ?? 0);
+      const unknownCalls = (prev?.unknownCalls ?? 0) + Number(cost === null);
+      const legacyUnknown = Boolean(legacy || prev?.legacyUnknown);
+      return {
+        schemaVersion: 2, knownNanoUsd, unknownCalls, legacyUnknown,
+        tokensIn: FieldValue.increment(meter.tokensIn ?? 0),
+        tokensOut: FieldValue.increment(meter.tokensOut ?? 0),
+        missingUsage: FieldValue.increment(Number(meter.tokensIn === null || meter.tokensOut === null)),
+        costUsd: legacyUnknown || unknownCalls ? null : knownNanoUsd / 1e9,
+      };
+    };
+    tx.set(ref, {
+      ...totals(snap.data()),
+      ...(refund ? { chats: FieldValue.increment(-1) } : {}),
+      byModel: { [key]: {
+        ...totals(snap.get(new FieldPath("byModel", key))), provider: model.provider,
+        modelId: model.modelId, requests: FieldValue.increment(1),
+      } },
+    }, { merge: true });
+    return cost;
   },
 };

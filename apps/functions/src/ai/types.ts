@@ -32,7 +32,7 @@ export type FinishReason = "stop" | "length" | "refusal" | "other";
 export type StreamEvent =
   | { type: "text"; text: string }
   /** Totals for the whole answer so far. A later usage event replaces an earlier one. */
-  | { type: "usage"; inputTokens: number; outputTokens: number }
+  | { type: "usage"; inputTokens: number | null; outputTokens: number | null; cachedInput?: number; reasoning?: number }
   /** Sent once, last. `refusalCategory` is the provider's category when reason is "refusal". */
   | { type: "finish"; reason: FinishReason; refusalCategory?: string | null };
 

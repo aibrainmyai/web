@@ -60,6 +60,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     // Both secrets must exist for a deploy; an unused one holds the UNSET_SECRET placeholder.
     secrets: PROVIDER_SECRETS,
     timeoutSeconds: 180,
+    maxInstances: 10,
     // App Check enforcement is switched on in phase 4 after a monitoring period (PLAN section 6).
     enforceAppCheck: false,
   },
@@ -127,8 +128,10 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     await send({ type: "meta", conversationId, userMessageId });
 
     let text = "";
-    let tokensIn = 0;
-    let tokensOut = 0;
+    let tokensIn: number | null = null;
+    let tokensOut: number | null = null;
+    let cachedInput: number | undefined;
+    let reasoning: number | undefined;
     let finish: FinishReason | null = null;
     let refusalCategory: string | null = null;
     const ref = operation(uid, requestId);
@@ -154,6 +157,10 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
           }
           await send({ type: "delta", text: event.text });
         } else if (event.type === "usage") {
+          if (![event.inputTokens, event.outputTokens, event.cachedInput, event.reasoning]
+              .every(n => n == null || (Number.isSafeInteger(n) && n >= 0))) throw new Error("Invalid provider meter");
+          cachedInput = event.cachedInput;
+          reasoning = event.reasoning;
           tokensIn = event.inputTokens;
           tokensOut = event.outputTokens;
         } else {
@@ -166,7 +173,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     }
 
     const details = { conversationId, userMessageId, model: modelId };
-    const result: Outcome = { text, tokensIn, tokensOut, status: "complete" };
+    const result: Outcome = { text, tokensIn, tokensOut, cachedInput, reasoning, status: "complete" };
     let health: HealthOutcome = { result: "ok" };
     if (finish === "refusal") {
       result.text = "";

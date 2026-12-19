@@ -32,7 +32,7 @@ export type ModelEntry = {
   /** What was checked, when, and how. Null when nothing has been checked yet. */
   verification: string | null;
   /** USD per million tokens. Null until verified; usage then records cost as null, not 0. */
-  pricing: { inputPerMTok: number; outputPerMTok: number; source: string; checkedOn: string } | null;
+  pricing: { inputPerMTok: number; cachedInputPerMTok?: number; outputPerMTok: number; source: string; checkedOn: string } | null;
   /** Context window and output limits. Null until verified. */
   capabilities: { contextTokens: number; maxOutputTokens: number; source: string; checkedOn: string } | null;
   notes: string;

@@ -123,8 +123,8 @@ export const conversationsRepo = {
       refusalCategory?: string | null;
       modelId: string;
       persona: string;
-      tokensIn: number;
-      tokensOut: number;
+      tokensIn: number | null;
+      tokensOut: number | null;
     },
   ) {
     const conv = convRef(uid, cid);
