@@ -63,9 +63,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const userRef = doc(db, "users", user.uid);
 
         // Returning users already have a profile and a role claim, so skip the function call (and its cold start).
-        const token = await user.getIdTokenResult();
+
         const existing = await getDoc(userRef);
-        if (!existing.exists() || !token.claims.role) {
+        if (!existing.exists()) {
           await user.getIdToken(true); // puts the name set at registration into the token the function reads
           await createApiClient(functions).bootstrapAccount({ language: browserLanguage() });
           await user.getIdToken(true); // brings the new role claim into the token
@@ -94,7 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
   const signOut = useCallback(() => {
     const auth = firebase().auth;
-    if (auth.currentUser) sessionStorage.removeItem("myai.request." + auth.currentUser.uid);
+    try { if (auth.currentUser) sessionStorage.removeItem("myai.request." + auth.currentUser.uid); } catch { /* storage may be unavailable */ }
     return fbSignOut(auth);
   }, []);
 

@@ -29,6 +29,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       </div>
     );
   if (!profile) return <Spinner label="Setting up your account" />;
+  if (pathname === "/settings") return <>{children}</>;
   return <ConsentGate key={user.uid} uid={user.uid}>{children}</ConsentGate>;
 }
 
@@ -51,7 +52,9 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
     };
   }, [uid]);
 
-  if (state === "checking") return error ? <Notice tone="error">{error}</Notice> : <Spinner />;
+  const { signOut } = useAuth();
+  const accountActions = <div><a href="/settings">Account settings</a> <Button onClick={signOut}>Sign out</Button></div>;
+  if (state === "checking") return error ? <><Notice tone="error">{error}</Notice>{accountActions}</> : <Spinner />;
   if (state === "ok") return <>{children}</>;
 
   return (
@@ -88,6 +91,7 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
         >
           I agree, continue
         </Button>
+        {accountActions}
       </div>
     </div>
   );
