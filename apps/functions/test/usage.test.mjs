@@ -51,3 +51,8 @@ test("only verified bounds permit paid dispatch, cache and reasoning are subsets
   assert.equal(nanoCost(model, { tokensIn: 10, tokensOut: 0 }), null);
   assert.equal(nanoCost(model, { tokensIn: null, tokensOut: 0 }), null);
 });
+
+test("reasoning subset cannot exceed measured output", () => {
+  const model = { pricing: { inputPerMTok: 1, outputPerMTok: 1 } };
+  assert.equal(nanoCost(model, { tokensIn: 3, tokensOut: 2, reasoning: 4 }), null);
+});

@@ -45,7 +45,7 @@ export async function erase(uid: string) {
   await allowMissingUser(auth.revokeRefreshTokens(uid));
   await allowMissingUser(auth.updateUser(uid, { disabled: true }));
   const user = db.collection("users").doc(uid);
-  const pending = await user.collection("operations").where("state", "==", "dispatching").limit(50).get();
+  const pending = await user.collection("operations").where("state", "in", ["reserved", "dispatching"]).limit(50).get();
   if (!pending.empty) {
     for (const doc of pending.docs) await settle(doc.ref);
     return;

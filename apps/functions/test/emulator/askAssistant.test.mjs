@@ -300,6 +300,7 @@ it("applies paid admission to a free account and settles against the reserved da
   const second = await issueRequest(uid);
   await assert.rejects(reserve(uid, second.requestId, intent, model, 20, clock), { code: "resource-exhausted" });
   const before = (await day.get()).get("chats");
+  await (await import("../../lib/core/repositories/operations.js")).claimDispatch(uid, requestId, Date.now() + 60000);
   const op = operation(uid, requestId);
   await op.update({ recoverAt: new Date(0) });
   assert.equal(await settle(op), true);
@@ -356,6 +357,7 @@ it("rejects a second active turn in the same thread before consuming quota", asy
   const later = { ...intent, question: "Second", conversationId: turn.conversationId };
   await assert.rejects(reserve(owner, next.requestId, later, MOCK_MODEL, 10), { code: "aborted" });
   assert.equal((await admin.doc("usage_records/" + owner + "_" + turn.day).get()).get("chats"), 1);
+  await (await import("../../lib/core/repositories/operations.js")).claimDispatch(owner, first.requestId, Date.now() + 60000);
   await settle(operation(owner, first.requestId), { text: "First reply", status: "complete", tokensIn: 1, tokensOut: 2 });
   await reserve(owner, next.requestId, later, MOCK_MODEL, 10);
   assert.equal((await admin.doc("usage_records/" + owner + "_" + turn.day).get()).get("chats"), 2);

@@ -46,6 +46,7 @@ export function nanoCost(model: UsageModel, meter: Meter): number | null {
   const price = model.pricing;
   const { tokensIn, tokensOut } = meter;
   if (!price || !validCount(tokensIn) || !validCount(tokensOut)) return null;
+  if (meter.reasoning !== undefined && (!validCount(meter.reasoning) || meter.reasoning > tokensOut)) return null;
   const cached = price.cachedInputPerMTok === undefined ? 0 : meter.cachedInput;
   if (!validCount(cached) || cached > tokensIn) return null;
   const input = price.inputPerMTok * 1000;

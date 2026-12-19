@@ -30,7 +30,7 @@ export async function prepareHold(tx: Transaction, uid: string, model: ModelEntr
       config.spent + config.held + hold > config.ceiling) {
     throw new HttpsError("resource-exhausted", "Paid inference is currently unavailable.");
   }
-  const minute = Math.floor(now.getTime() / 60000);
+  const minute = Math.max(user?.minute ?? 0, Math.floor(now.getTime() / 60000));
   const count = user?.minute === minute ? user.count : 0;
   const active = user?.active ?? 0;
   if (!validCount(count) || !validCount(active) || count >= config.perMinute || active >= config.maxConcurrent)
@@ -53,7 +53,7 @@ export function settleHold(tx: Transaction, uid: string, id: string, hold: numbe
     });
   }
   // Separate server-only liability survives account erasure without a UID or prompt.
-  tx.create(db.doc(`provider_charges/${id}`), { hold, cost, day, model, recordedAt: FieldValue.serverTimestamp() });
+  tx.create(db.doc(`provider_charges/${id}`), { hold, measuredNanoUsd: cost, cost, day, model, recordedAt: FieldValue.serverTimestamp() });
 }
 
 // Operator-side reconciliation only. Never expose this as a client callable.
@@ -68,6 +68,6 @@ export async function reconcileCharge(id: string, cost: number) {
     const hold = charge.get("hold");
     tx.update(service, { held: FieldValue.increment(-hold), spent: FieldValue.increment(cost),
       ...(cost > hold ? { enabled: false } : {}) });
-    tx.update(ref, { cost, reconciledAt: FieldValue.serverTimestamp() });
+    tx.update(ref, { cost, reconciledNanoUsd: cost, reconciledAt: FieldValue.serverTimestamp() });
   });
 }

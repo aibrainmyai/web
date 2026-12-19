@@ -6,7 +6,8 @@ import { db } from "../firebase.js";
 import { requireConsent } from "./consent.js";
 import { conversationsRepo } from "./conversations.js";
 import { prepareHold, settleHold } from "./budget.js";
-import { dayKey, usageRepo } from "./usage.js";
+import { plansRepo } from "./plans.js";
+import { nanoCost, dayKey, usageRepo } from "./usage.js";
 import type { ModelEntry } from "../../ai/registry.js";
 
 type Intent = { question: string; persona: string; conversationId?: string | undefined; retryOf?: string | undefined };
@@ -35,7 +36,7 @@ export function fingerprint(intent: Intent) {
   ])).digest("hex");
 }
 
-export async function reserve(uid: string, id: string, intent: Intent, model: ModelEntry, limit: number, now = new Date()) {
+export async function reserve(uid: string, id: string, intent: Intent, model: ModelEntry, limit?: number, now = new Date()) {
   const ref = operation(uid, id);
   const day = dayKey(now);
   const conversationId = intent.conversationId ?? db.collection("users").doc().id;
@@ -45,7 +46,7 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
   await db.runTransaction(async tx => {
     await requireConsent(uid, tx);
     const ticket = await tx.get(ref);
-    if (!ticket.exists || ticket.get("expiresAt").toMillis() <= now.getTime())
+    if (!ticket.exists || ticket.get("expiresAt").toMillis() <= Date.now())
       throw new HttpsError("failed-precondition", "Request expired. Start a new turn.");
     if (ticket.get("state") !== "issued") {
       if (ticket.get("identity") !== identity) throw new HttpsError("already-exists", "Request identity conflict.");
@@ -56,8 +57,14 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
     const lock = db.doc(`users/${uid}/activeThreads/${conversationId}`);
     if ((await tx.get(lock)).exists)
       throw new HttpsError("aborted", "Wait for the current reply before asking another question.", { conversationId });
+    let quota = limit;
+    if (quota === undefined) {
+      const current = await plansRepo.forUser(uid, tx);
+      if (!current.allowedModels.includes(model.modelId)) throw new HttpsError("permission-denied", "Model entitlement changed.");
+      quota = current.chatsPerDay;
+    }
     const budget = await prepareHold(tx, uid, model, now);
-    if (!(await usageRepo.reserve(tx, uid, day, limit)))
+    if (!(await usageRepo.reserve(tx, uid, day, quota)))
       throw new HttpsError("resource-exhausted", "You have reached today's question limit. It resets at midnight, Malaysia time.");
     budget?.apply();
     tx.create(lock, { requestId: id });
@@ -68,10 +75,23 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
       hold: budget?.hold ?? null,
       uid, day, identity, conversationId, userMessageId, answerId, persona: intent.persona,
       model: { key: model.key, provider: model.provider, modelId: model.modelId, pricing: model.pricing },
-      state: "dispatching", purgeAt: FieldValue.delete(), recoverAt: Timestamp.fromMillis(now.getTime() + 240000),
+      state: "reserved", purgeAt: FieldValue.delete(), recoverAt: Timestamp.fromMillis(now.getTime() + 240000),
     });
   });
   return { conversationId, userMessageId, day };
+}
+
+export async function claimDispatch(uid: string, id: string, deadline: number) {
+  const ref = operation(uid, id);
+  await db.runTransaction(async tx => {
+    await requireConsent(uid, tx);
+    const snap = await tx.get(ref);
+    if (snap.get("state") !== "reserved" || Date.now() >= deadline)
+      throw new HttpsError("aborted", "Request can no longer be dispatched.");
+    if (snap.get("hold") && (await tx.get(db.doc("spending/service"))).get("enabled") !== true)
+      throw new HttpsError("resource-exhausted", "Inference is paused.");
+    tx.update(ref, { state: "dispatching", dispatchedAt: FieldValue.serverTimestamp() });
+  });
 }
 
 export type Outcome = {
@@ -122,14 +142,16 @@ export async function stageOutcome(ref: DocumentReference, result: Outcome) {
 export async function settle(ref: DocumentReference, outcome?: Outcome) {
   return db.runTransaction(async tx => {
     const snap = await tx.get(ref);
-    if (snap.get("state") !== "dispatching") return false;
+    const unused = snap.get("state") === "reserved";
+    if (unused && outcome) return false;
+    if (!unused && snap.get("state") !== "dispatching") return false;
     const { uid, day, model, userMessageId, conversationId, answerId, persona } = snap.data()!;
     const deleting = (await tx.get(deletion(uid))).exists;
     if (deleting && outcome) throw new HttpsError("permission-denied", "Account deletion requested.");
     if (!outcome && snap.get("recoverAt").toMillis() > Date.now()) return false;
     // A draft could have preceded a refusal. Never publish it without a terminal provider outcome.
     const result: Outcome = snap.get("terminal") ?? outcome ?? {
-      text: "", status: "error", tokensIn: null, tokensOut: null,
+      text: "", status: "error", tokensIn: unused ? 0 : null, tokensOut: unused ? 0 : null,
       error: { message: "The turn was interrupted. Your chat quota was restored.", details: { conversationId, userMessageId } },
     };
     const refund = result.status === "error" && !result.text;
@@ -140,7 +162,7 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
     };
     if (deleting) {
       // Cleanup owns this record. Quarantine any potential charge without publishing a late reply.
-      if (snap.get("hold")) settleHold(tx, uid, ref.id, snap.get("hold"), null, model.key, day);
+      if (snap.get("hold")) settleHold(tx, uid, ref.id, snap.get("hold"), unused ? 0 : nanoCost(model, meter), model.key, day);
       tx.delete(ref);
       return true;
     }
@@ -158,7 +180,7 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
       purgeAt: Timestamp.fromMillis(Date.now() + 86400000),
       meter, costNanoUsd: cost, currency: "USD",
       state: "settled", settledAt: FieldValue.serverTimestamp(), status: result.status,
-      error: result.error ?? null, refunded: refund, ambiguous: !outcome && !snap.get("terminal"), terminal: FieldValue.delete(),
+      error: result.error ?? null, refunded: refund, ambiguous: !unused && !outcome && !snap.get("terminal"), terminal: FieldValue.delete(),
       recoverAt: FieldValue.delete(), draft: FieldValue.delete(),
     });
     return true;

@@ -1,4 +1,4 @@
-import { reserve, operation, checkpoint, stageOutcome, replay, settle, type Outcome } from "../core/repositories/operations.js";
+import { claimDispatch, reserve, operation, checkpoint, stageOutcome, replay, settle, type Outcome } from "../core/repositories/operations.js";
 import { requireActive } from "../core/repositories/lifecycle.js";
 import { requireConsent } from "../core/repositories/consent.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
@@ -118,7 +118,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       question = saved;
     }
     const { conversationId, userMessageId } = await reserve(uid, parsed.data.requestId,
-      { ...parsed.data, persona, question }, route.model, plan.chatsPerDay);
+      { ...parsed.data, persona, question }, route.model);
 
     const history: Turn[] = existingId ? await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, userMessageId) : [];
 
@@ -147,6 +147,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const startedAt = Date.now();
     const adapter = adapterFor(route.provider, route.apiKey);
 
+    await claimDispatch(uid, requestId, deadline);
     try {
       const events = adapter.stream({
         model: modelId,
@@ -182,6 +183,8 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       }
     } catch (err) {
       if (checkpointFailed) throw new HttpsError("unavailable", "Reply persistence is pending.", { conversationId });
+      tokensIn = null;
+      tokensOut = null;
       failure = classifyFailure(err);
     }
 
