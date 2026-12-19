@@ -1,4 +1,4 @@
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type Transaction } from "firebase-admin/firestore";
 import { db } from "../firebase.js";
 
 /**
@@ -41,7 +41,10 @@ export const conversationsRepo = {
    * and so is `excludeId` (the question being retried, which is sent separately).
    */
   async recentTurns(uid: string, cid: string, max: number, excludeId?: string): Promise<Turn[]> {
-    const snap = await convRef(uid, cid).collection("messages").orderBy("createdAt", "desc").limit(max * 2 + 1).get();
+    const messages = convRef(uid, cid).collection("messages");
+    let query = messages.orderBy("createdAt", "desc");
+    if (excludeId) query = query.startAfter(await messages.doc(excludeId).get());
+    const snap = await query.limit(max * 2 + 1).get();
     const turns: Turn[] = [];
     for (const d of snap.docs) {
       if (d.id === excludeId) continue;
@@ -61,16 +64,16 @@ export const conversationsRepo = {
    * Saves the user's message, creating the conversation first when `conversationId` is null.
    * The title is the first 60 characters of the question.
    */
-  async addUserMessage(
+  addUserMessage(
+    batch: Transaction,
     uid: string,
+    cid: string,
+    mid: string,
     input: { conversationId: string | null; question: string; modelId: string; persona: string },
-  ): Promise<{ conversationId: string; messageId: string }> {
-    const conv = input.conversationId
-      ? convRef(uid, input.conversationId)
-      : db.collection("users").doc(uid).collection("conversations").doc();
-    const msg = conv.collection("messages").doc();
+  ) {
+    const conv = convRef(uid, cid);
+    const msg = conv.collection("messages").doc(mid);
     const now = FieldValue.serverTimestamp();
-    const batch = db.batch();
     if (!input.conversationId) {
       batch.create(conv, {
         title: firstChars(input.question, TITLE_CHARS),
@@ -104,8 +107,6 @@ export const conversationsRepo = {
       lastMessageAt: now,
       updatedAt: now,
     });
-    await batch.commit();
-    return { conversationId: conv.id, messageId: msg.id };
   },
 
   /** Saves the assistant's answer. `status: "error"` keeps the partial text of a stream that failed. */

@@ -92,7 +92,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setBootstrapError(null);
     setAttempt((n) => n + 1);
   }, []);
-  const signOut = useCallback(() => fbSignOut(firebase().auth), []);
+  const signOut = useCallback(() => {
+    const auth = firebase().auth;
+    if (auth.currentUser) sessionStorage.removeItem("myai.request." + auth.currentUser.uid);
+    return fbSignOut(auth);
+  }, []);
 
   const value = useMemo(
     () => ({ user, profile, bootstrapError, retry, signOut }),

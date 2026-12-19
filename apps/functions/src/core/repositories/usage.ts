@@ -1,4 +1,4 @@
-import { FieldValue, FieldPath } from "firebase-admin/firestore";
+import { FieldValue, FieldPath, type Transaction } from "firebase-admin/firestore";
 import { db } from "../firebase.js";
 
 /**
@@ -50,9 +50,8 @@ export function dayKey(date = new Date()): string {
 /** usage_records/{uid_yyyymmdd}. Every function takes the owner's uid (PLAN section 9). */
 export const usageRepo = {
   /** Counts one chat if the user is under `limit` today. Returns false when the limit is reached. */
-  async consumeChat(uid: string, limit: number): Promise<boolean> {
-    const ref = db.collection("usage_records").doc(`${uid}_${dayKey()}`);
-    return db.runTransaction(async (tx) => {
+  async reserve(tx: Transaction, uid: string, day: string, limit: number) {
+    const ref = db.doc(`usage_records/${uid}_${day}`);
       const snap = await tx.get(ref);
       const used = (snap.get("chats") as number | undefined) ?? 0;
       if (used >= limit) return false;
@@ -69,15 +68,14 @@ export const usageRepo = {
           tokensOut: 0,
           costUsd: null,
         });
-      return true;
-    });
+    return true;
   },
 
   /** Gives back a chat that failed before an answer was produced. */
-  async refundChat(uid: string): Promise<void> {
+  async refundChat(uid: string, day: string): Promise<void> {
     await db
       .collection("usage_records")
-      .doc(`${uid}_${dayKey()}`)
+      .doc(`${uid}_${day}`)
       .update({ chats: FieldValue.increment(-1) });
   },
 
@@ -85,8 +83,8 @@ export const usageRepo = {
    * Records one provider call: the day's token totals, and per model under byModel.<key> the number of
    * requests, tokens and cost (null without verified pricing). Called once per call, failed or not.
    */
-  async recordModelUsage(uid: string, model: UsageModel, tokensIn: number, tokensOut: number): Promise<void> {
-    const ref = db.collection("usage_records").doc(`${uid}_${dayKey()}`);
+  async recordModelUsage(uid: string, day: string, model: UsageModel, tokensIn: number, tokensOut: number): Promise<void> {
+    const ref = db.collection("usage_records").doc(`${uid}_${day}`);
     const k = usageModelKey(model.key);
     const cost = costFor(model, tokensIn, tokensOut);
     await db.runTransaction(async (tx) => {

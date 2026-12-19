@@ -28,7 +28,8 @@ const ask = httpsCallable(functions, "askAssistant", { timeout: 60_000 });
 /** Streams one question; returns the chunks, the result or the error. */
 async function askStream(data) {
   const chunks = [];
-  const res = await ask.stream(data);
+  const requestId = data.requestId ?? (await httpsCallable(functions, "issueChatRequest")({})).data.requestId;
+  const res = await ask.stream({ ...data, requestId });
   res.data.catch(() => {});
   try {
     for await (const c of res.stream) chunks.push(c);
@@ -60,7 +61,7 @@ describe("askAssistant with the mock provider", () => {
   it("requires a current server receipt before admission", async () => {
     const accept = httpsCallable(functions, "acceptConsent");
     await admin.doc(`users/${uid}/consents/terms-2026-11`).set({ version: "2026-11" });
-    assert.equal((await askStream({ question: "hello" })).error.details.kind, "consent_required");
+    assert.equal((await askStream({ question: "hello", requestId: "A".repeat(20) })).error.details.kind, "consent_required");
     assert.equal(await usage(), undefined);
     await assert.rejects(accept({ version: "old", accepted: true }));
     await Promise.all([1, 2].map(() => accept({ version: "demo-v1", accepted: true })));
@@ -147,4 +148,18 @@ describe("askAssistant with the mock provider", () => {
     assert.equal(after.length, all.length + 1, "only the answer was added; the question was not saved twice");
     assert.equal(after.at(-1).parentId, first.id);
   });
+});
+
+it("rejects unknown or expired identities and admits concurrent submissions only once", async () => {
+  const issue = async () => (await httpsCallable(functions, "issueChatRequest")({})).data.requestId;
+  const expired = await issue();
+  await admin.doc(`users/${uid}/operations/${expired}`).update({ expiresAt: new Date(0) });
+  const before = (await usage()).chats;
+  for (const requestId of [expired, "X".repeat(20)]) {
+    assert.equal((await askStream({ requestId, question: "test" })).error.code, "functions/failed-precondition");
+  }
+  const requestId = await issue();
+  await Promise.all([1,2].map(() => askStream({ requestId, question: "test" })));
+  assert.equal((await usage()).chats, before + 1);
+  assert.equal((await askStream({ requestId, question: "changed" })).error.code, "functions/already-exists");
 });

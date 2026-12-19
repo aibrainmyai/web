@@ -52,6 +52,7 @@ export type PersonaId = (typeof personaIds)[number];
 /** One question to askAssistant. Without conversationId the server starts a new saved conversation. */
 export const askAssistantInput = z
   .object({
+    requestId: z.string().regex(/^[A-Za-z0-9]{20}$/),
     question: z.string().trim().min(1).max(2000),
     persona: z.enum(personaIds).optional(),
     conversationId: z

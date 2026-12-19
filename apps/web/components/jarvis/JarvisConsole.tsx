@@ -165,7 +165,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
 
   async function ask(text: string, asPersona: PersonaId = personaId, retryOf?: string) {
     const question = text.trim();
-    if (busy || !question || load !== "ready") return;
+    if (!user || abort.current || busy || !question || load !== "ready") return;
     silence();
     setSpeakingId(null);
     setFailure(null);
@@ -184,9 +184,14 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     let savedQuestionId = retryOf;
 
     try {
-      const res = await createApiClient(firebase().functions).askAssistantStream(
+      const api = createApiClient(firebase().functions);
+      const requestId = await api.issueChatRequest();
+      if (controller.signal.aborted) return;
+      sessionStorage.setItem("myai.request." + user.uid, requestId);
+      const res = await api.askAssistantStream(
         // Unset fields are left out: the callable protocol sends `undefined` as null, which the schema rejects.
         {
+          requestId,
           question,
           persona: asPersona,
           ...(convId ? { conversationId: convId } : {}),
@@ -210,6 +215,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       }
       const out = await res.data;
       if (controller.signal.aborted) return;
+      sessionStorage.removeItem("myai.request." + user.uid);
       adopt(out.conversationId);
       update((t) => ({ ...t, content: out.answer, status: "complete" }));
     } catch (err) {

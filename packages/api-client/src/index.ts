@@ -15,6 +15,10 @@ import type {
  */
 export function createApiClient(functions: Functions) {
   return {
+    async issueChatRequest() {
+      const result = await httpsCallable<{}, { requestId: string }>(functions, "issueChatRequest")({});
+      return result.data.requestId;
+    },
     async acceptConsent(version: string) {
       await httpsCallable(functions, "acceptConsent")({ version, accepted: true });
     },

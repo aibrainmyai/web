@@ -1,3 +1,4 @@
+import { reserve } from "../core/repositories/operations.js";
 import { requireConsent } from "../core/repositories/consent.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
@@ -34,6 +35,7 @@ const HISTORY_TURNS = 8;
 // Mirrors askAssistantInput in packages/shared-schemas.
 const input = z
   .object({
+    requestId: z.string().regex(/^[A-Za-z0-9]{20}$/),
     question: z.string().trim().min(1).max(2000),
     persona: z.enum(PERSONA_IDS).optional(),
     conversationId: z
@@ -107,31 +109,9 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       if (saved === null) throw new HttpsError("not-found", "The question to retry is no longer in this conversation.");
       question = saved;
     }
-    if (!(await usageRepo.consumeChat(uid, plan.chatsPerDay))) {
-      throw new HttpsError("resource-exhausted", "You have reached today's question limit. It resets at midnight, Malaysia time.");
-    }
-
-    let history: Turn[];
-    let conversationId: string;
-    let userMessageId: string;
-    try {
-      history = existingId ? await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, retryOf) : [];
-      if (existingId && retryOf) {
-        conversationId = existingId;
-        userMessageId = retryOf;
-      } else {
-        ({ conversationId, messageId: userMessageId } = await conversationsRepo.addUserMessage(uid, {
-          conversationId: existingId,
-          question,
-          modelId: modelId,
-          persona,
-        }));
-      }
-    } catch (err) {
-      await usageRepo.refundChat(uid).catch(() => {});
-      logger.error("askAssistant could not save the question", { uid, error: (err as Error).name });
-      throw new HttpsError("internal", "Your question could not be saved. Please try again.");
-    }
+    const history: Turn[] = existingId ? await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, retryOf) : [];
+    const { conversationId, userMessageId, day } = await reserve(uid, parsed.data.requestId,
+      { ...parsed.data, persona, question }, route.model, plan.chatsPerDay);
 
     /** A client that disconnects makes sendChunk reject; generation continues so the answer is still saved. */
     async function send(chunk: Chunk) {
@@ -149,7 +129,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let finish: FinishReason | null = null;
     let refusalCategory: string | null = null;
     // Once per provider call, failed or not: tokens per model, cost only from verified pricing (else null).
-    const saveTokens = () => usageRepo.recordModelUsage(uid, route.model, tokensIn, tokensOut).catch(() => {});
+    const saveTokens = () => usageRepo.recordModelUsage(uid, day, route.model, tokensIn, tokensOut).catch(() => {});
     // Daily per-model health counters (no user id, no text). Never allowed to affect the answer.
     const startedAt = Date.now();
     const health = (outcome: HealthOutcome) =>
@@ -195,7 +175,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       await health({ result: "failed", kind: failure.kind, status: failure.status, afterText: !!text });
       if (!text) {
         // Failed before the first token: give the daily chat back. The saved question stays in the thread.
-        await usageRepo.refundChat(uid).catch(() => {});
+        await usageRepo.refundChat(uid, day).catch(() => {});
         throw new HttpsError("unavailable", failureMessage(failure, modelId), {
           ...offer,
           kind: failure.kind,
@@ -257,7 +237,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     }
 
     if (!text) {
-      await usageRepo.refundChat(uid).catch(() => {});
+      await usageRepo.refundChat(uid, day).catch(() => {});
       throw new HttpsError(
         "unavailable",
         finish === "length"
