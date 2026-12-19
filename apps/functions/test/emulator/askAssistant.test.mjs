@@ -342,3 +342,21 @@ it("fences deletion, drains liabilities and cleans only the requested account", 
   assert.equal((await other.exists())[0], true);
   await assert.rejects(httpsCallable(functions, "bootstrapAccount")({}));
 });
+
+it("rejects a second active turn in the same thread before consuming quota", async () => {
+  const { accept } = await import("../../lib/core/repositories/consent.js");
+  const { issueRequest, reserve, settle, operation } = await import("../../lib/core/repositories/operations.js");
+  const { MOCK_MODEL } = await import("../../lib/ai/registry.js");
+  const owner = "thread-order-fixture";
+  await accept(owner, "demo-v1");
+  const first = await issueRequest(owner);
+  const next = await issueRequest(owner);
+  const intent = { question: "First", persona: "hang-tuah" };
+  const turn = await reserve(owner, first.requestId, intent, MOCK_MODEL, 10);
+  const later = { ...intent, question: "Second", conversationId: turn.conversationId };
+  await assert.rejects(reserve(owner, next.requestId, later, MOCK_MODEL, 10), { code: "aborted" });
+  assert.equal((await admin.doc("usage_records/" + owner + "_" + turn.day).get()).get("chats"), 1);
+  await settle(operation(owner, first.requestId), { text: "First reply", status: "complete", tokensIn: 1, tokensOut: 2 });
+  await reserve(owner, next.requestId, later, MOCK_MODEL, 10);
+  assert.equal((await admin.doc("usage_records/" + owner + "_" + turn.day).get()).get("chats"), 2);
+});

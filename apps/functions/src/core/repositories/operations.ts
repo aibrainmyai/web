@@ -53,10 +53,14 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
     }
     if (intent.conversationId && !(await tx.get(db.doc(`users/${uid}/conversations/${conversationId}`))).exists)
       throw new HttpsError("not-found", "Conversation missing.");
+    const lock = db.doc(`users/${uid}/activeThreads/${conversationId}`);
+    if ((await tx.get(lock)).exists)
+      throw new HttpsError("aborted", "Wait for the current reply before asking another question.", { conversationId });
     const budget = await prepareHold(tx, uid, model, now);
     if (!(await usageRepo.reserve(tx, uid, day, limit)))
       throw new HttpsError("resource-exhausted", "You have reached today's question limit. It resets at midnight, Malaysia time.");
     budget?.apply();
+    tx.create(lock, { requestId: id });
     if (!intent.retryOf) conversationsRepo.addUserMessage(tx, uid, conversationId, userMessageId, {
       ...intent, conversationId: intent.conversationId ?? null, modelId: model.modelId,
     });
@@ -140,8 +144,11 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
       tx.delete(ref);
       return true;
     }
+    const lock = db.doc(`users/${uid}/activeThreads/${conversationId}`);
+    const ownsLock = (await tx.get(lock)).get("requestId") === ref.id;
     const cost = await usageRepo.recordModelUsage(tx, refund, uid, day, model, meter);
     if (snap.get("hold")) settleHold(tx, uid, ref.id, snap.get("hold"), cost, model.key, day);
+    if (ownsLock) tx.delete(lock);
     if (!refund) conversationsRepo.addAssistantMessage(tx, answerId, uid, conversationId, {
       parentId: userMessageId, content: result.text, status: result.status,
       refusalCategory: result.error?.details.refusalCategory as string | null,

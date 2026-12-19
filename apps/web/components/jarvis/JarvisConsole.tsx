@@ -100,28 +100,43 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     window.localStorage.setItem(HOLO_OPEN_KEY, String(next));
   }
 
-  // Recover the server identity on reload, without transmitting the prompt again.
+  const [recoveryAttempt, setRecoveryAttempt] = useState(0);
+  const [unusedTicket, setUnusedTicket] = useState(false);
+  const [pendingRecovery, setPendingRecovery] = useState(false);
+  const [recoveryMessage, setRecoveryMessage] = useState("");
+  const pendingKey = user ? "myai.request." + user.uid + "." + (initialId ?? "new") : null;
+
   useEffect(() => {
-    if (!user) return;
-    const key = "myai.request." + user.uid;
-    const requestId = sessionStorage.getItem(key);
-    if (!requestId) return;
+    if (!user || !pendingKey || abort.current) return;
+    const legacyKey = "myai.request." + user.uid;
+    const id = localStorage.getItem(pendingKey) ?? sessionStorage.getItem(legacyKey);
+    setPendingRecovery(Boolean(id));
+    if (!id) return;
     let live = true;
+    let attempts = 0;
     let timer: ReturnType<typeof setTimeout>;
-    async function check(id: string) {
-      const status = await createApiClient(firebase().functions).chatRequestStatus(id).catch(() => null);
-      if (!live || sessionStorage.getItem(key) !== id) return;
-      if (!status || status.state === "dispatching") {
-        timer = setTimeout(() => check(id), 5000);
+    const key = pendingKey;
+    async function check(requestId: string) {
+      const status = await createApiClient(firebase().functions).chatRequestStatus(requestId).catch(() => null);
+      if (!live) return;
+      if (status && ["settled", "expired"].includes(status.state)) {
+        if (localStorage.getItem(key) === requestId) localStorage.removeItem(key);
+        if (sessionStorage.getItem(legacyKey) === requestId) sessionStorage.removeItem(legacyKey);
+        setPendingRecovery(false);
+        setRecoveryMessage(status.outcome ?? status.state);
+        if (status.conversationId && (!initialId || status.conversationId === initialId))
+          window.location.replace("/chat/" + status.conversationId);
         return;
       }
-      sessionStorage.removeItem(key);
-      if (status.conversationId && (!initialId || initialId === status.conversationId))
-        window.location.replace("/chat/" + status.conversationId);
+      setUnusedTicket(status?.state === "issued");
+      attempts++;
+      setRecoveryMessage("Waiting for confirmation of your previous request.");
+      if (attempts < 12) timer = setTimeout(() => check(requestId), 5000);
+      else setRecoveryMessage("Confirmation is still pending. Check again when connected.");
     }
-    void check(requestId);
+    void check(id);
     return () => { live = false; clearTimeout(timer); };
-  }, [user, initialId]);
+  }, [user, pendingKey, initialId, recoveryAttempt]);
 
   // Load a saved thread once. New turns are then added locally as they stream.
   useEffect(() => {
@@ -188,7 +203,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
 
   async function ask(text: string, asPersona: PersonaId = personaId, retryOf?: string) {
     const question = text.trim();
-    if (!user || abort.current || busy || !question || load !== "ready") return;
+    if (!user || !pendingKey || localStorage.getItem(pendingKey) || pendingRecovery || abort.current || busy || !question || load !== "ready") return;
     silence();
     setSpeakingId(null);
     setFailure(null);
@@ -210,7 +225,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       const api = createApiClient(firebase().functions);
       const requestId = await api.issueChatRequest();
       if (controller.signal.aborted) return;
-      sessionStorage.setItem("myai.request." + user.uid, requestId);
+      localStorage.setItem(pendingKey, requestId);
       const res = await api.askAssistantStream(
         // Unset fields are left out: the callable protocol sends `undefined` as null, which the schema rejects.
         {
@@ -227,6 +242,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       for await (const chunk of res.stream) {
         if (controller.signal.aborted) return;
         if (chunk.type === "meta") {
+          localStorage.setItem("myai.request." + user.uid + "." + chunk.conversationId, requestId);
           adopt(chunk.conversationId);
           savedQuestionId = chunk.userMessageId;
         }
@@ -238,13 +254,14 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       }
       const out = await res.data;
       if (controller.signal.aborted) return;
-      sessionStorage.removeItem("myai.request." + user.uid);
+      localStorage.removeItem(pendingKey);
+      localStorage.removeItem("myai.request." + user.uid + "." + out.conversationId);
       adopt(out.conversationId);
       update((t) => ({ ...t, content: out.answer, status: "complete" }));
     } catch (err) {
       if (controller.signal.aborted) return;
       const { message, details } = describeError(err);
-      if (details.outcome || details.kind) sessionStorage.removeItem("myai.request." + user.uid);
+      if (details.outcome || details.partial !== undefined) localStorage.removeItem(pendingKey);
       if (details.conversationId) adopt(details.conversationId);
       // A refusal is the provider's decision, not a failure: show it in the reply, keep none of the
       // text that streamed before it (the server saved none), and offer no other persona.
@@ -253,13 +270,14 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
         return;
       }
       // Keep partial text and mark it failed, as the server saved it; drop an empty reply bubble.
-      if (received) update((t) => ({ ...t, status: "error" }));
+      if (received && details.partial) update((t) => ({ ...t, status: "error" }));
       else setTurns((prev) => prev.filter((t) => t.id !== replyId));
       setFailure({ message, offer: details.offer, question, userMessageId: details.userMessageId ?? savedQuestionId });
     } finally {
       if (abort.current === controller) {
         abort.current = null;
         setPhase("idle");
+        setRecoveryAttempt(n => n + 1);
       }
     }
   }
@@ -426,6 +444,12 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
         </div>
 
         <div className="shrink-0">
+          {recoveryMessage && <div role="status">{recoveryMessage} {pendingRecovery && <Button onClick={() => setRecoveryAttempt(n => n + 1)}>Check again</Button>}
+            {pendingRecovery && unusedTicket && <Button onClick={async () => {
+              const id = pendingKey && localStorage.getItem(pendingKey);
+              if (id) await createApiClient(firebase().functions).chatRequestStatus(id, true).catch(() => null);
+              setRecoveryAttempt(n => n + 1);
+            }}>Cancel unused request</Button>}</div>}
           {failure && (
             <div className="mx-auto max-w-3xl px-4 pb-2">
               <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm">
@@ -447,13 +471,13 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
             </div>
           )}
           <Composer
-            ready={load === "ready" && !busy}
+            ready={load === "ready" && !busy && !pendingRecovery}
             disabledHint={busy ? `${persona.name} is answering…` : load === "loading" ? "Loading this conversation…" : "This conversation can't be continued."}
             placeholder={`Message ${persona.name}…`}
             onSend={(t) => void ask(t)}
             listening={listening}
             onMic={toggleMic}
-            micEnabled={micOk && load === "ready" && !busy}
+            micEnabled={micOk && load === "ready" && !busy && !pendingRecovery}
           />
         </div>
       </div>

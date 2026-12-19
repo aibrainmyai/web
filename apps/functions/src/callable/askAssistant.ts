@@ -117,9 +117,10 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       if (saved === null) throw new HttpsError("not-found", "The question to retry is no longer in this conversation.");
       question = saved;
     }
-    const history: Turn[] = existingId ? await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, retryOf) : [];
     const { conversationId, userMessageId } = await reserve(uid, parsed.data.requestId,
       { ...parsed.data, persona, question }, route.model, plan.chatsPerDay);
+
+    const history: Turn[] = existingId ? await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, userMessageId) : [];
 
     /** A client that disconnects makes sendChunk reject; generation continues so the answer is still saved. */
     async function send(chunk: Chunk) {
@@ -141,6 +142,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let refusalCategory: string | null = null;
     const ref = operation(uid, requestId);
     let nextCheckpoint = Date.now() + 5000;
+    let checkpointFailed = false;
     let failure: ReturnType<typeof classifyFailure> | undefined;
     const startedAt = Date.now();
     const adapter = adapterFor(route.provider, route.apiKey);
@@ -157,7 +159,12 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         if (event.type === "text") {
           text += event.text;
           if (Date.now() >= nextCheckpoint) {
-            await checkpoint(ref, text);
+            try {
+              await checkpoint(ref, text);
+            } catch {
+              checkpointFailed = true;
+              throw new Error("Conversation checkpoint unavailable");
+            }
             nextCheckpoint = Date.now() + 5000;
           }
           await send({ type: "delta", text: event.text });
@@ -174,6 +181,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         }
       }
     } catch (err) {
+      if (checkpointFailed) throw new HttpsError("unavailable", "Reply persistence is pending.", { conversationId });
       failure = classifyFailure(err);
     }
 
@@ -195,9 +203,9 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       let message = "The AI service returned an empty answer. Please try again.";
       if (failure) message = failureMessage(failure, modelId);
       if (finish === "length") message = "The answer reached its output limit.";
-      if (text) message = PARTIAL_MESSAGE;
+      else if (text) message = PARTIAL_MESSAGE;
       result.error = {
-        message, details: { ...offer, ...details, ...upstream, kind: failure?.kind ?? (text ? "stream" : "empty"), partial: !!text },
+        message, details: { ...offer, ...details, ...upstream, truncated: finish === "length", kind: failure?.kind ?? (text ? "stream" : "empty"), partial: !!text },
       };
       health = failure || text
         ? { result: "failed", kind: failure?.kind ?? "stream", status: failure?.status, afterText: !!text }
