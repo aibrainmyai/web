@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
-import { REGION, enforceAppCheck } from "../core/firebase.js";
+import { REGION, enforceFor } from "../core/firebase.js";
 import { usersRepo } from "../core/repositories/users.js";
 
 // Mirrors bootstrapAccountInput in packages/shared-schemas. The functions build will import the
@@ -14,7 +14,7 @@ const input = z.object({ language: z.enum(["en", "ms", "zh", "ta"]).optional() }
 export const bootstrapAccount = onCall(
   {
     region: REGION,
-    enforceAppCheck,
+    enforceAppCheck: enforceFor("bootstrapAccount"),
   },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");

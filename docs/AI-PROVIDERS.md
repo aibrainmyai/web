@@ -74,7 +74,7 @@ Before any deploy, also:
 2. Deploy the new Firestore rules with the functions (`ai_config` and `provider_health` are closed; the catch-all already closed them, so this only makes it explicit).
 3. Expect two new Firestore writes per question (usage per model and health) and one cached read of `ai_config/assignments`.
 
-**Rollback.** Redeploy the previous functions build (Milestone 1, `main` at `337f13c`). Data written by Milestone 2 is additive (`byModel`, `refusalCategory`, `provider_health`, `ai_config`) and is ignored by Milestone 1 code. Refused messages saved with `status: "refused"` show as completed empty replies in a Milestone 1 web build.
+**Rollback.** Follow the release compatibility matrix in FIREBASE-SETUP.md.
 
 ## Changing a model
 

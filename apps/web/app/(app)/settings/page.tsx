@@ -56,7 +56,7 @@ export default function SettingsPage() {
 
       <Card className="space-y-3">
         <h2 className="text-lg font-bold">Language</h2>
-        <p className="text-sm text-text-muted">MyAI replies in this language unless you write in another one.</p>
+        <p className="text-sm text-text-muted">Save your preferred language. Chat replies follow the language of your message.</p>
         <label htmlFor="language" className="sr-only">Language</label>
         <select
           id="language"
@@ -80,9 +80,9 @@ export default function SettingsPage() {
             onChange={(e) => save({ memoryEnabled: e.target.checked })}
           />
           <span>
-            <span className="block text-sm font-semibold">Let MyAI remember facts about me</span>
+            <span className="block text-sm font-semibold">Memory preference</span>
             <span className="block text-sm text-text-muted">
-              Off by default. You will be able to see and delete everything it remembers.
+              Saved for future use. Cross-conversation memory is unavailable.
             </span>
           </span>
         </label>

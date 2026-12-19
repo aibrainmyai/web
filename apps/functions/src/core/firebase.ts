@@ -18,4 +18,11 @@ export const REGION = "asia-southeast1";
 export function attestationRequired(env: NodeJS.ProcessEnv) {
   return !isLocalEmulator(env) && env.APP_CHECK_MODE !== "monitor";
 }
-export const enforceAppCheck = attestationRequired(process.env);
+const protectedEndpoints = ["acceptConsent", "askAssistant", "bootstrapAccount", "deleteAccount", "getAssistantModels", "issueChatRequest", "chatRequestStatus"];
+
+export function enforceFor(endpoint: string, env = process.env) {
+  const staged = (env.APP_CHECK_ENFORCE_ENDPOINTS ?? "").split(",").map(name => name.trim()).filter(Boolean);
+  if (staged.some(name => !protectedEndpoints.includes(name)))
+    throw new Error("Unknown App Check endpoint in APP_CHECK_ENFORCE_ENDPOINTS");
+  return attestationRequired(env) || (!isLocalEmulator(env) && staged.includes(endpoint));
+}

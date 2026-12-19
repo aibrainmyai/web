@@ -83,7 +83,7 @@ function RegisterForm() {
               <Link href="/terms" target="_blank" className="text-primary-soft hover:underline">terms</Link>
               {" "}and{" "}
               <Link href="/privacy" target="_blank" className="text-primary-soft hover:underline">privacy notice</Link>,
-              and agree that my messages and files are processed by MyAI&apos;s AI provider outside Malaysia.
+              and agree that my messages are processed by MyAI&apos;s AI provider outside Malaysia.
             </span>
           </label>
           {fieldErrors.acceptTerms && <p className="mt-1 text-xs text-danger">{fieldErrors.acceptTerms}</p>}

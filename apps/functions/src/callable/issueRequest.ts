@@ -1,15 +1,15 @@
 import { db } from "../core/firebase.js";
 import { requireActive } from "../core/repositories/lifecycle.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { REGION, enforceAppCheck } from "../core/firebase.js";
+import { REGION, enforceFor } from "../core/firebase.js";
 import { operation, issueRequest } from "../core/repositories/operations.js";
 
-export const issueChatRequest = onCall({ region: REGION, enforceAppCheck }, request => {
+export const issueChatRequest = onCall({ region: REGION, enforceAppCheck: enforceFor("issueChatRequest") }, request => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
   return issueRequest(request.auth.uid);
 });
 
-export const chatRequestStatus = onCall({ region: REGION, enforceAppCheck }, async request => {
+export const chatRequestStatus = onCall({ region: REGION, enforceAppCheck: enforceFor("chatRequestStatus") }, async request => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
   const id = request.data?.requestId;
   if (typeof id !== "string" || !/^[A-Za-z0-9]{20}$/.test(id)) throw new HttpsError("invalid-argument", "Invalid request.");

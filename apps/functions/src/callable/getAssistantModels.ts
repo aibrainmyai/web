@@ -1,7 +1,7 @@
 import { requireActive } from "../core/repositories/lifecycle.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { z } from "zod";
-import { REGION, enforceAppCheck } from "../core/firebase.js";
+import { REGION, enforceFor } from "../core/firebase.js";
 import { upperBound } from "../core/repositories/budget.js";
 import { MODELS } from "../ai/registry.js";
 import { plansRepo } from "../core/repositories/plans.js";
@@ -25,7 +25,7 @@ export const getAssistantModels = onCall<unknown, Promise<Result>>(
     region: REGION,
     // The keys are read only to tell which provider is configured; they are never returned.
     secrets: PROVIDER_SECRETS,
-    enforceAppCheck,
+    enforceAppCheck: enforceFor("getAssistantModels"),
   },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");

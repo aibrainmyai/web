@@ -4,7 +4,7 @@ import { requireConsent } from "../core/repositories/consent.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
-import { REGION, enforceAppCheck } from "../core/firebase.js";
+import { REGION, enforceFor } from "../core/firebase.js";
 import { plansRepo } from "../core/repositories/plans.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
@@ -62,7 +62,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     secrets: PROVIDER_SECRETS,
     timeoutSeconds: 180,
     maxInstances: 10,
-    enforceAppCheck,
+    enforceAppCheck: enforceFor("askAssistant"),
   },
   async (request, response) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");

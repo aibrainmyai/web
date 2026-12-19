@@ -187,11 +187,21 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
   });
 }
 
-export async function recoverExpired() {
+async function recoverPage() {
   const expired = await db.collectionGroup("operations").where("purgeAt", "<=", Timestamp.now()).limit(250).get();
   // Version preconditions protect any ticket admitted while this page was being read.
   const removed = await Promise.allSettled(expired.docs.map(doc => doc.ref.delete({ lastUpdateTime: doc.updateTime })));
   const stale = await db.collectionGroup("operations").where("recoverAt", "<=", Timestamp.now()).limit(100).get();
   const outcomes = await Promise.allSettled(stale.docs.map(doc => settle(doc.ref)));
   if ([...removed, ...outcomes].some(result => result.status === "rejected")) throw new Error("Unsettled chat operations remain");
+  return expired.size === 250 || stale.size === 100;
+}
+
+export async function recoverExpired() {
+  const until = Date.now() + 45000;
+  for (let page = 0; page < 8; page++) {
+    if (!(await recoverPage())) return;
+    if (Date.now() >= until) break;
+  }
+  console.warn("Chat recovery backlog remains after bounded sweep");
 }

@@ -126,7 +126,7 @@ What the other four files must provide (taken from how the pages use them):
 | File | Exports the pages expect |
 |------|---------------------------|
 | `lib/auth.tsx` | `AuthProvider`, `useAuth()` returning `{ user, profile, signOut }` (`user` is `undefined` while loading, `null` when signed out; `profile` is the `users/{uid}` document typed as `UserProfile`), and `authErrorMessage(err)`. **It must call `bootstrapAccount` after sign-in** (see Section 7), then subscribe to `users/{uid}`. |
-| `lib/consent.ts` | `hasCurrentConsents(uid)` and `recordConsents(uid)`. Writes `users/{uid}/consents/{type}` with **only** the keys `version` and `acceptedAt` (the rules reject anything else). |
+| Consent | Current server-owned receipt via acceptConsent. |
 | `lib/conversations.ts` | `useConversations()` reading `users/{uid}/conversations` (ordered by `updatedAt` desc, `archived == false`; this is what the composite index in `firestore.indexes.json` is for). |
 | `lib/useRedirectIfSignedIn.ts` | Hook that sends a signed-in user to `/chat` (or the `?next=` path). |
 
@@ -299,7 +299,7 @@ First deploy asks to enable several Google APIs (Cloud Functions, Cloud Build, A
 
 **Known limitation to be aware of:** the functions package has no `@myai/*` workspace dependencies today (the shared schema is duplicated inside `bootstrapAccount.ts`, with a comment saying so). That is why the deploy can work at all. The moment someone imports `@myai/shared-schemas` into Functions, Cloud Build will fail because it cannot resolve workspace packages. That is the "phase 2" bundling task already noted in the code. Do not import workspace packages into Functions until it is done.
 
-**Step 4. Check it:** Console → **Functions** should list `bootstrapAccount`, `askAssistant` and `getAssistantModels` in `asia-southeast1`. Test by signing up in the web app, then confirm a `users/<uid>` document appears in Firestore with `planId: "free"` and `role: "user"`.
+Verify every callable and scheduled worker listed in apps/functions/src/index.ts.
 
 ---
 
@@ -316,7 +316,7 @@ pnpm exec firebase functions:secrets:set OPENAI_API_KEY      # paste the key whe
 ```
 `askAssistant` and `getAssistantModels` declare two secrets, `OPENAI_API_KEY` and `GROQ_API_KEY` (`apps/functions/src/ai/secrets.ts`), and both must exist before `firebase deploy --only functions` works. A secret you do not use holds the placeholder `not-configured` (for example `printf %s not-configured | firebase functions:secrets:set GROQ_API_KEY --data-file -`). Check before every deploy with `pnpm exec firebase functions:secrets:access OPENAI_API_KEY --project <alias>` (and the same for `GROQ_API_KEY`); do not create placeholders for secrets the code does not declare. No Anthropic or xAI secret is declared yet; see [AI-PROVIDERS.md](AI-PROVIDERS.md) for when they become required.
 
-The provider and model come from the registry, `apps/functions/src/ai/registry.ts`. **Groq is development-only:** it answers only on the projects in `GROQ_ALLOWED_PROJECTS` (`myai-fc5fa`) and in the `demo-` emulator, even if `GROQ_API_KEY` holds a key elsewhere; on any other project (including `myai-prod`) OpenAI's `gpt-5.4-nano` answers. Each question counts against the plan's daily `chats` limit (refunded only if the call fails before the first token) and records tokens per model in `usage_records` (cost stays `null` until pricing is verified). The model must be listed in the plan's `allowedModels`, so seed the plans in the cloud project too (`apps/functions/scripts/seed-plans.mjs`, `--confirm` form); without a plan document every question fails with "not enabled for your plan". Set a monthly spend limit on the OpenAI dashboard as well; Google's budget alert does not cap OpenAI.
+Real inference requires a qualified registry entry, a current plan entitlement and approved budget settings. Keep admission paused until verified.
 
 ---
 
@@ -393,7 +393,7 @@ Tick these in order. Stop at the first failure.
 - [ ] `OPENAI_API_KEY` set with `functions:secrets:set`; `plans/free` and `plans/pro` seeded
 - [ ] Ask one question on /chat → the answer streams and the conversation appears in the sidebar (this is also the live check of the model in `MODEL_IDS`)
 - [ ] Register on http://localhost:3000 → a user appears in Authentication **and** `users/<uid>` appears in Firestore
-- [ ] Consent screen appears, you accept, `users/<uid>/consents/…` is written
+- [ ] Verify the server-created current receipt after acceptance.
 - [ ] Settings page: change language → the document updates (this proves the rules allow `updatedAt == request.time`)
 - [ ] Try to write `planId` or `role` from the browser console → it must be **denied**
 - [ ] Sign out, sign in with Google, same result as email
@@ -446,3 +446,14 @@ Before advancing a real environment, verify the exact web host, callable region,
 The approved notice identifiers must match in APPROVED_NOTICE_VERSION and NEXT_PUBLIC_NOTICE_VERSION. Both are pending. Account erasure requires ACCOUNT_ERASURE_APPROVED=true on the backend and NEXT_PUBLIC_ACCOUNT_ERASURE=true at web build time. PAUSE_ACCOUNT_ERASURE=true stops scheduled cleanup. Keep the UID fence through the approved retention window and prevent reuse during recovery. Define backup, log, provider and object version retention before enabling deletion.
 
 Register approved App Check domains and supply NEXT_PUBLIC_APP_CHECK_SITE_KEY for reCAPTCHA Enterprise. The demo emulator skips attestation. APP_CHECK_MODE=monitor is the explicit temporary observation mode for callable rollout. Check missing/invalid/valid rates across supported clients before enforcing. Other values default to enforcement. Firestore and Storage enforcement need separate console configuration and evidence.
+
+## Release compatibility matrix
+
+| Browser | Functions | Operator action |
+|---|---|---|
+| Before tickets | Phase 1.1 | Close inference during maintenance. Require refresh. Missing IDs fail before dispatch. |
+| Phase 1 | Phase 1.1 | Request IDs are supported. Require refresh for reservation recovery and cancellation controls. |
+| Phase 1.1 | Earlier versions | Unsupported. Keep maintenance active during upgrade or rollback. |
+| Phase 1.1 | Phase 1.1 | Check notice versions, model eligibility, workers and demo smoke before opening traffic. |
+
+Drain outstanding requests and deletion jobs before switching writers. Keep quota, charge records, unresolved holds and account fences throughout recovery. Older workers cannot settle reserved requests or process leased jobs. Roll forward with compatible workers if records remain. Validate App Check site configuration, approved domain and matching environment in monitor mode before enforcing. Review missing and rejected tokens per endpoint. Direct service enforcement requires its own staging check.
