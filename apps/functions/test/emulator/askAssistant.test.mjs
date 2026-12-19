@@ -239,3 +239,38 @@ it("distinguishes known daily cost from missing provider usage", async () => {
   assert.equal(snap.get("knownNanoUsd"), 3000);
   assert.equal(snap.get("missingUsage"), 1);
 });
+
+it("fences deletion, drains liabilities and cleans only the requested account", async () => {
+  assert.match(process.env.FIREBASE_STORAGE_EMULATOR_HOST, /^(127.0.0.1|localhost):19199$/);
+  assert.ok(process.env.FIREBASE_AUTH_EMULATOR_HOST);
+  process.env.FUNCTIONS_EMULATOR = "true";
+  process.env.GCLOUD_PROJECT = PROJECT;
+  const { getStorage } = await import("firebase-admin/storage");
+  const { erase, requestDeletion } = await import("../../lib/core/repositories/deletion.js");
+  const { usersRepo } = await import("../../lib/core/repositories/users.js");
+  const { checkpoint, settle } = await import("../../lib/core/repositories/operations.js");
+  const bucket = getStorage().bucket("demo-myai-e2e.appspot.com");
+  const own = bucket.file(`users/${uid}/attachments/old`);
+  const other = bucket.file(`users/${uid}2/attachments/old`);
+  await Promise.all([own.save("a"), other.save("b")]);
+  const orphan = admin.doc(`users/${uid}/knowledge_documents/missing/chunks/1`);
+  await orphan.set({ text: "fixture" });
+  await admin.doc("reports/fixture").set({ reporterUid: uid });
+  const op = admin.doc(`users/${uid}/operations/late`);
+  await op.set({ uid, state: "dispatching", recoverAt: new Date(0), day: dayKey(), conversationId: "a",
+    userMessageId: "q", model: { key: "mock:mock", provider: "mock", modelId: "mock", pricing: null } });
+  await assert.rejects(requestDeletion(uid, 0));
+  const now = Math.floor(Date.now() / 1000);
+  const first = await requestDeletion(uid, now);
+  assert.deepEqual(await requestDeletion(uid, now), first);
+  await assert.rejects(usersRepo.createIfMissing(uid, { displayName: "stale", photoURL: null, language: "en" }));
+  await assert.rejects(checkpoint(op, "late"));
+  await assert.rejects(settle(op, { text: "late", status: "complete", tokensIn: 1, tokensOut: 1 }));
+  for (let i = 0; i < 7; i++) await erase(uid);
+  assert.equal((await admin.doc(`account_deletions/${uid}`).get()).get("state"), "complete");
+  assert.equal((await orphan.get()).exists, false);
+  assert.equal((await admin.doc("reports/fixture").get()).exists, false);
+  assert.equal((await own.exists())[0], false);
+  assert.equal((await other.exists())[0], true);
+  await assert.rejects(httpsCallable(functions, "bootstrapAccount")({}));
+});

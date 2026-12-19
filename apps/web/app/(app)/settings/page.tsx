@@ -1,5 +1,7 @@
 "use client";
 
+import { EmailAuthProvider, GoogleAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup } from "firebase/auth";
+import { createApiClient } from "@myai/api-client";
 import { useState } from "react";
 import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { LANGUAGES, type LanguageCode } from "@myai/shared-types";
@@ -12,6 +14,28 @@ import { ModelInfoCard } from "@/components/settings/ModelInfoCard";
 export default function SettingsPage() {
   const { user, profile, signOut } = useAuth();
   const [error, setError] = useState("");
+
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const enabled = process.env.NEXT_PUBLIC_USE_EMULATORS === "true" || process.env.NEXT_PUBLIC_ACCOUNT_ERASURE === "true";
+  const google = user?.providerData.some(provider => provider.providerId === "google.com");
+
+  async function erase(password: string) {
+    if (!user || deleting || !enabled) return;
+    setDeleting(true);
+    try {
+      if (google) await reauthenticateWithPopup(user, new GoogleAuthProvider());
+      else if (user.email) await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
+      else throw new Error("Unsupported authentication method");
+      await user.getIdToken(true);
+      const { receipt } = await createApiClient(firebase().functions).deleteAccount();
+      window.alert(`Deletion requested. Save this receipt for support: ${receipt}. Cleanup is pending.`);
+      await signOut();
+    } catch {
+      setError("Could not confirm the request. Check your sign-in and try again.");
+      setDeleting(false);
+    }
+  }
 
   if (!user || !profile) return <Spinner label="Loading settings" />;
 
@@ -70,11 +94,22 @@ export default function SettingsPage() {
         <h2 className="text-lg font-bold">Account</h2>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={signOut}>Sign out</Button>
-          {/* These need the account functions (revoke tokens, delete subtree + Storage + auth user). */}
           <Button variant="outline" disabled title="Coming soon">Sign out of all devices</Button>
-          <Button variant="danger" disabled title="Coming soon">Delete account</Button>
+          <Button variant="danger" disabled={!enabled || deleting} onClick={() => setConfirming(true)}>Delete account</Button>
         </div>
-        <p className="text-xs text-text-muted">Signing out everywhere and account deletion are coming soon.</p>
+        {confirming && (
+          <form className="space-y-3" onSubmit={event => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            event.currentTarget.reset();
+            void erase(String(data.get("password") ?? ""));
+          }}>
+            <p>Deleting this account permanently removes your conversations and files. Confirm your identity to continue.</p>
+            {!google && <input type="password" name="password" autoComplete="current-password" required aria-label="Current password" placeholder="Current password" />}
+            <Button variant="danger" type="submit" disabled={deleting}>Permanently delete my account</Button>
+            <Button type="button" variant="outline" disabled={deleting} onClick={() => setConfirming(false)}>Cancel</Button>
+          </form>
+        )}
       </Card>
     </div>
   );

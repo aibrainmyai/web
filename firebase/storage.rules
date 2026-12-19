@@ -2,7 +2,8 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
     match /users/{uid}/attachments/{fileId} {
-      allow read: if request.auth != null && request.auth.uid == uid;
+      allow read: if request.auth != null && request.auth.uid == uid
+        && !firestore.exists(/databases/(default)/documents/account_deletions/$(uid));
       allow write: if false;
     }
     match /{allPaths=**} { allow read, write: if false; }

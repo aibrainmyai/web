@@ -3,7 +3,10 @@ rules_version = '2';
 // everything else (including every message) is written by Cloud Functions. PLAN section 11.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
+    function signedIn() {
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/account_deletions/$(request.auth.uid));
+    }
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function onlyChanges(fields) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
@@ -51,7 +54,9 @@ service cloud.firestore {
       match /devices/{deviceId} {
         allow read, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
-          && request.resource.data.keys().hasOnly(['fcmToken', 'platform', 'lastSeenAt']);
+          && request.resource.data.keys().hasOnly(['fcmToken', 'platform', 'lastSeenAt'])
+          && stringField("fcmToken", 4096) && request.resource.data.platform in ["ios", "android", "web"]
+          && (request.resource.data.lastSeenAt is timestamp || request.resource.data.lastSeenAt is int);
       }
       match /consents/{type} { allow read: if isOwner(uid); }
       match /receipts/{version} { allow read: if isOwner(uid); }
@@ -66,7 +71,9 @@ service cloud.firestore {
     match /ai_config/{id}          { allow read, write: if false; }
     match /provider_health/{id}    { allow read, write: if false; }
     match /reports/{id} {
-      allow create: if signedIn() && request.resource.data.reporterUid == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(["reporterUid", "reason"])
+        && stringField("reason", 2000);
       allow read, update, delete: if false;
     }
 

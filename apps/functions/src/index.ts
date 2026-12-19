@@ -10,3 +10,7 @@ import { REGION } from "./core/firebase.js";
 import { recoverExpired } from "./core/repositories/operations.js";
 
 export const recoverChatTurns = onSchedule({ region: REGION, schedule: "every 5 minutes" }, recoverExpired);
+
+export { deleteAccount } from "./callable/deleteAccount.js";
+import { processDeletions } from "./core/repositories/deletion.js";
+export const eraseAccounts = onSchedule({ region: REGION, schedule: "every 5 minutes" }, processDeletions);

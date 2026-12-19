@@ -19,6 +19,10 @@ export function createApiClient(functions: Functions) {
       const call = httpsCallable<{ requestId: string }, { state: string; conversationId: string | null }>(functions, "chatRequestStatus");
       return (await call({ requestId })).data;
     },
+    async deleteAccount() {
+      const call = httpsCallable<{ confirm: true }, { receipt: string }>(functions, "deleteAccount");
+      return (await call({ confirm: true })).data;
+    },
     async issueChatRequest() {
       const result = await httpsCallable<{}, { requestId: string }>(functions, "issueChatRequest")({});
       return result.data.requestId;

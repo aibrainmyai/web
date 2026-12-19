@@ -1,3 +1,4 @@
+import { requireActive } from "../core/repositories/lifecycle.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
@@ -38,6 +39,7 @@ export const bootstrapAccount = onCall(
 
     if (!token.role) {
       const user = await auth.getUser(uid);
+      await requireActive(request.auth.uid);
       if (!user.customClaims?.role) await auth.setCustomUserClaims(uid, { ...(user.customClaims ?? {}), role: "user" });
     }
 

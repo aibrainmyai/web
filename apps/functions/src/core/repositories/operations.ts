@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
+import { requireActive } from "./lifecycle.js";
 import { db } from "../firebase.js";
 import { requireConsent } from "./consent.js";
 import { conversationsRepo } from "./conversations.js";
@@ -97,6 +98,7 @@ export async function checkpoint(ref: DocumentReference, text: string) {
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     if (snap.get("state") !== "dispatching") throw new HttpsError("aborted", "Turn closed.");
+    await requireActive(snap.get("uid"), tx);
     tx.update(ref, { draft: text });
   });
 }
@@ -107,6 +109,7 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
     const snap = await tx.get(ref);
     if (snap.get("state") !== "dispatching") return false;
     const { uid, day, model, userMessageId, conversationId, answerId, persona } = snap.data()!;
+    if (outcome) await requireActive(uid, tx);
     if (!outcome && snap.get("recoverAt").toMillis() > Date.now()) return false;
     // A draft could have preceded a refusal. Never publish it without a terminal provider outcome.
     const result: Outcome = outcome ?? {

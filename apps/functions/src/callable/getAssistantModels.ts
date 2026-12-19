@@ -1,3 +1,4 @@
+import { requireActive } from "../core/repositories/lifecycle.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { z } from "zod";
 import { REGION } from "../core/firebase.js";
@@ -28,6 +29,7 @@ export const getAssistantModels = onCall<unknown, Promise<Result>>(
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
     if (!input.safeParse(request.data ?? {}).success) throw new HttpsError("invalid-argument", "Invalid request.");
 
+    await requireActive(request.auth.uid);
     const plan = await plansRepo.forUser(request.auth.uid);
     const assignments: Record<string, string | null> = {};
     for (const p of PERSONA_IDS) assignments[p] = await aiConfigRepo.assignmentFor(p);

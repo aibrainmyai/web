@@ -199,3 +199,14 @@ describe("storage: users/{uid}/attachments/{fileId}", () => {
     await assertFails(uploadBytes(ref(storage("alice"), "public/x.png"), bytes, png));
   });
 });
+
+it("a deletion marker fences stale sessions across all writable collections", async () => {
+  await seed(db => setDoc(doc(db, "account_deletions/alice"), { state: "pending" }));
+  await assertFails(getDoc(doc(alice(), "users/alice")));
+  await assertFails(updateDoc(doc(alice(), "users/alice"), { language: "ms", updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(alice(), "users/alice/conversations/c1"), { archived: true, updatedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(doc(alice(), "users/alice/user_memory/k1")));
+  await assertFails(setDoc(doc(alice(), "users/alice/devices/d"), { platform: "ios", fcmToken: "a", lastSeenAt: 2 }));
+  await assertFails(setDoc(doc(alice(), "reports/new"), { reporterUid: "alice", reason: "bad" }));
+  await assertSucceeds(getDoc(doc(bob(), "users/bob")));
+});
