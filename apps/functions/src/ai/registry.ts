@@ -194,7 +194,7 @@ export function resolveRoute(
 
   for (const key of [DEFAULT_MODELS.groq, DEFAULT_MODELS.openai]) {
     const model = findModel(key)!;
-    if (model.status === "disabled" || !allowedHere(model, env)) continue;
+    if (model.status !== "verified" || !allowedHere(model, env)) continue;
     const apiKey = model.provider === "mock" ? null : usableKey(keys[model.provider]);
     if (apiKey) return { route: { provider: model.provider, modelId: model.modelId, model, apiKey, source: "default" } };
   }

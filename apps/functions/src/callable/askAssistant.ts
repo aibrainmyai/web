@@ -84,7 +84,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const modelId = route.modelId;
 
     const uid = request.auth.uid;
-    const { firstName, retryOf } = parsed.data;
+    const { retryOf } = parsed.data;
     let question = parsed.data.question;
     const existingId = parsed.data.conversationId ?? null;
     // Every persona shares one model, so offering Hang Tuah only helps when another persona was asked.
@@ -158,7 +158,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     try {
       const events = adapter.stream({
         model: modelId,
-        system: systemPrompt(persona, firstName),
+        system: systemPrompt(persona),
         messages: [...history, { role: "user", content: question }],
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         signal: AbortSignal.timeout(170_000),

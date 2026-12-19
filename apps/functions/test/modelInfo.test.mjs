@@ -8,15 +8,15 @@ const NONE = { "hang-tuah": null, "hang-jebat": null, "hang-lekir": null };
 const PLAN = ["gpt-5.4-nano", "gpt-5.4-mini"];
 const PROD = { GCLOUD_PROJECT: "myai-prod" };
 
-test("production: OpenAI, unverified, not dev-only; Groq key ignored", () => {
+test("production blocks unverified OpenAI and development-only Groq", () => {
   const out = describeModels(PERSONAS, NONE, { groq: "gsk", openai: "sk" }, PLAN, PROD);
   assert.equal(out.length, 3);
   for (const m of out) {
     assert.deepEqual(
       { provider: m.provider, modelId: m.modelId, status: m.status, devOnly: m.devOnly, mock: m.mock, available: m.available, problem: m.problem },
-      { provider: "openai", modelId: "gpt-5.4-nano", status: "unverified", devOnly: false, mock: false, available: true, problem: null },
+      { provider: null, modelId: null, status: null, devOnly: false, mock: false, available: false, problem: "not_configured" },
     );
-    assert.equal(m.providerName, "OpenAI");
+    assert.equal(m.providerName, null);
   }
 });
 

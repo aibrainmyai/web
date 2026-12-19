@@ -13,7 +13,7 @@ Status labels used below: **Implemented** (code and automated tests), **Mock-tes
 | xAI | Responses API, `store: false`, **not streamed** | Implemented, unit-tested with a fake transport; no live call | none |
 | Mock | local, no network | Implemented, mock-tested end to end | `mock` (emulator only) |
 
-Nothing in Milestone 2 changes which model answers production users: `gpt-5.4-nano` on OpenAI, as in Milestone 1. Persona assignments are on hold.
+Phase 1 blocks unverified routes, including the current production candidate. Before qualification record account entitlement, exact model, API, dated rates, token limits and sanitized streaming, usage and persistence results from an approved capped smoke test. Persona assignments are on hold.
 
 ## Code map (`apps/functions/src`)
 
@@ -39,7 +39,7 @@ Nothing in Milestone 2 changes which model answers production users: `gpt-5.4-na
 
 **Groq is development-only, enforced on the server.** `groqAllowed()` is true only when the runtime project (`GCLOUD_PROJECT`, else `FIREBASE_CONFIG.projectId`) is in `GROQ_ALLOWED_PROJECTS` (`["myai-fc5fa"]`), or in the emulator on a `demo-` project. On `myai-prod` or any unknown project Groq is skipped even if `GROQ_API_KEY` holds a key. Setting `FUNCTIONS_EMULATOR=true` on a real project does not open it.
 
-**Assignments (on hold).** `ai_config/assignments` holds `{ personas: { "hang-tuah": null, "hang-jebat": null, "hang-lekir": null } }`. `null` or a missing document means the default route: Groq where allowed and keyed, otherwise OpenAI `gpt-5.4-nano`, otherwise "not configured". A non-null value must be a registry key (`"<provider>:<model id>"`) of a **verified** model that may run on this project and has a key; anything else makes that persona's questions fail with "This assistant's model is not available on the server right now." It never falls back to the default. The document is server-only (Firestore rules) and cached for up to 60 seconds per instance.
+**Assignments (on hold).** `ai_config/assignments` holds `{ personas: { "hang-tuah": null, "hang-jebat": null, "hang-lekir": null } }`. `null` or a missing document means the default route: Groq where allowed and keyed, otherwise a verified OpenAI default, otherwise "not configured". A non-null value must be a registry key (`"<provider>:<model id>"`) of a **verified** model that may run on this project and has a key; anything else makes that persona's questions fail with "This assistant's model is not available on the server right now." It never falls back to the default. The document is server-only (Firestore rules) and cached for up to 60 seconds per instance.
 
 **Refusals.** When a provider ends with a refusal (Anthropic `stop_reason: "refusal"`; the mock's `#mock-refusal`), askAssistant:
 - saves the assistant message with `status: "refused"`, empty `content` and `refusalCategory`;

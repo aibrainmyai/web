@@ -34,19 +34,23 @@ const docs = {
   "plans/free": {
     name: "Free",
     dailyLimits: { chats: 20, drafts: 8, images: 3, lessons: 6, workRuns: 6 },
-    allowedModels: ["gpt-5.4-nano", "gpt-5.4-mini"],
+    allowedModels: ["gpt-5.4-nano"],
     searchCap: 5,
     priceMyr: 0,
   },
   "plans/pro": {
     name: "Pro",
     dailyLimits: { chats: 500, drafts: 200, images: 60, lessons: 200, workRuns: 200 },
-    allowedModels: ["gpt-5.4-nano", "gpt-5.4-mini"],
+    allowedModels: ["gpt-5.4-nano"],
     searchCap: 50,
     priceMyr: null,
   },
   "system_settings/public": { maintenanceMode: false, minAppVersion: "0.0.0" },
 };
+
+if (!onEmulator && project === "myai-fc5fa") {
+  for (const id of ["plans/free", "plans/pro"]) docs[id].allowedModels.push("openai/gpt-oss-120b");
+}
 
 // Emulator only: let the plans use the development models, so the local mock provider
 // (AI_PROVIDER_OVERRIDE=mock) and Groq's development model pass the plan's allowedModels check.
