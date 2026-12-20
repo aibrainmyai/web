@@ -38,7 +38,7 @@ async function allowMissingUser(action: Promise<unknown>) {
 
 // Each retry enumerates remaining data, including subcollections under absent parents.
 // The closed UID cannot receive new client writes while cleanup is in progress.
-async function erasePage(uid: string) {
+async function erasePage(uid: string): Promise<"done" | "more" | "waiting"> {
   if (isLocalEmulator() && (!process.env.FIREBASE_STORAGE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST || !process.env.FIRESTORE_EMULATOR_HOST))
     throw new Error("All local data emulators must be connected");
   await allowMissingUser(auth.revokeRefreshTokens(uid));
@@ -46,14 +46,15 @@ async function erasePage(uid: string) {
   const user = db.collection("users").doc(uid);
   const pending = await user.collection("operations").where("state", "in", ["reserved", "dispatching"]).limit(50).get();
   if (!pending.empty) {
-    for (const doc of pending.docs) await settle(doc.ref);
-    return;
+    let settled = 0;
+    for (const doc of pending.docs) settled += Number(await settle(doc.ref));
+    return settled ? "more" : "waiting";
   }
   const bucket = getStorage().bucket(isLocalEmulator() ? `${runtimeProject()}.appspot.com` : undefined);
   const [files] = await bucket.getFiles({ prefix: `users/${uid}/`, maxResults: 100, autoPaginate: false });
   if (files.length) {
     await Promise.all(files.map(file => file.delete({ ignoreNotFound: true })));
-    return;
+    return "more";
   }
   for (const [collection, field] of [["usage_records", "uid"], ["reports", "reporterUid"]] as const) {
     const records = await db.collection(collection).where(field, "==", uid).limit(100).get();
@@ -61,7 +62,7 @@ async function erasePage(uid: string) {
       const batch = db.batch();
       for (const doc of records.docs) batch.delete(doc.ref);
       await batch.commit();
-      return;
+      return "more";
     }
   }
   await db.recursiveDelete(db.collection("subscriptions").doc(uid));
@@ -82,7 +83,7 @@ async function erasePage(uid: string) {
   } catch (err) {
     if ((err as { code?: string }).code !== "auth/user-not-found") throw err;
   }
-  return true;
+  return "done";
 }
 
 export async function erase(uid: string) {
@@ -96,10 +97,10 @@ export async function erase(uid: string) {
     return true;
   });
   if (!acquired) return;
-  let complete = false;
+  let progress: "done" | "more" | "waiting" = "more";
   let failed = false;
   try {
-    complete = Boolean(await erasePage(uid));
+    progress = await erasePage(uid);
   } catch (error) {
     failed = true;
     throw error;
@@ -108,10 +109,11 @@ export async function erase(uid: string) {
       const snap = await tx.get(job);
       if (snap.get("lease") !== lease) return;
       const failures = failed ? (snap.get("failures") ?? 0) + 1 : 0;
-      if (complete) {
+      if (progress === "done") {
         tx.set(job, { state: "complete", completedAt: Timestamp.now(), receipt: snap.get("receipt") });
       } else {
-        const delay = failed ? 1000 * 2 ** Math.min(failures, 12) : 0;
+        // Retries and in-flight provider calls wait for a later sweep. A partly erased account stays due.
+        const delay = failed ? 60000 * 2 ** Math.min(failures - 1, 7) : progress === "waiting" ? 60000 : 0;
         tx.update(job, { failures, lease: FieldValue.delete(), nextRun: Timestamp.fromMillis(Date.now() + delay) });
       }
     });
@@ -120,11 +122,27 @@ export async function erase(uid: string) {
 
 export async function processDeletions() {
   if (!enabled() || process.env.PAUSE_ACCOUNT_ERASURE === "true") return;
+  // Stays inside the scheduled function's 60 second default, well short of the 10 minute lease.
+  const until = Date.now() + 40000;
+  while (await erasureSweep()) {
+    if (Date.now() < until) continue;
+    logger.warn("Account deletion backlog remains after bounded sweep");
+    return;
+  }
+}
+
+/** Advances each due job by one page. Returns false once nothing is due. */
+async function erasureSweep() {
   const jobs = db.collection("account_deletions");
   const pages = await Promise.all([
     jobs.where("nextRun", "<=", Timestamp.now()).orderBy("nextRun").limit(20).get(),
     jobs.where("state", "==", "pending").limit(20).get(),
   ]);
-  const results = await Promise.allSettled(pages.flatMap(page => page.docs.map(doc => erase(doc.id))));
+  const due = pages.flatMap(page => page.docs);
+  if (!due.length) return false;
+  const results = await Promise.allSettled(due.map(doc => erase(doc.id)));
   if (results.some(result => result.status === "rejected")) logger.error("Account deletion page requires retry");
+  // A datastore outage fails every job before its retry time is stored. Do not spin on it.
+  if (results.every(result => result.status === "rejected")) await new Promise(resolve => setTimeout(resolve, 1000));
+  return true;
 }
