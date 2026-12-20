@@ -38,7 +38,7 @@ export function personaName(id: PersonaId): string {
   return NAMES[id];
 }
 
-export function systemPrompt(id: PersonaId, firstName?: string): string {
+export function systemPrompt(id: PersonaId): string {
   return [
     `You are ${NAMES[id]}, an assistant on MyAI, a personal assistant app for people in Malaysia.`,
     "You are named after one of the legendary warriors of the Hikayat Hang Tuah, but you are an AI assistant, not that historical figure.",
@@ -50,7 +50,6 @@ export function systemPrompt(id: PersonaId, firstName?: string): string {
     "Match the length to the request: brief for a simple question, thorough when the user asks for detail, a plan or a draft.",
     "If you are not sure about a fact, say so briefly instead of guessing.",
     "You have no live internet access, so say so when an answer depends on current events, prices or schedules.",
-    firstName ? `The user's first name is ${firstName}.` : "",
   ]
     .filter(Boolean)
     .join(" ");

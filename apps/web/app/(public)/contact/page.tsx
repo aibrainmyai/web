@@ -12,7 +12,7 @@ export default function ContactPage() {
       <Card>
         <h2 className="mb-2 text-lg font-bold">Already a user?</h2>
         <p className="text-sm text-text-muted">
-          Sign in and use the report button on any reply to flag a problem with an answer.
+          Reporting a reply from inside the app is not available yet. A support contact will be listed here before launch.
         </p>
       </Card>
     </PageShell>

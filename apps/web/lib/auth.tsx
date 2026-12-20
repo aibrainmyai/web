@@ -62,20 +62,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const { db, functions } = firebase();
         const userRef = doc(db, "users", user.uid);
 
-        // Returning users already have a profile and a role claim, so skip the function call (and its cold start).
-        const token = await user.getIdTokenResult();
+        // Returning users already have a profile, so skip the function call (and its cold start).
+
         const existing = await getDoc(userRef);
-        if (!existing.exists() || !token.claims.role) {
+        if (!existing.exists()) {
           await user.getIdToken(true); // puts the name set at registration into the token the function reads
           await createApiClient(functions).bootstrapAccount({ language: browserLanguage() });
-          await user.getIdToken(true); // brings the new role claim into the token
         }
         if (cancelled) return;
         setBootstrapError(null);
         unsubscribe = onSnapshot(
           userRef,
           (s) => setProfile(s.exists() ? (s.data() as UserProfile) : null),
-          () => setProfile(null),
+          () => setBootstrapError("Could not load your profile. Please try again."),
         );
       } catch {
         if (!cancelled) setBootstrapError("We could not set up your account. Check your connection and try again.");
@@ -92,7 +91,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setBootstrapError(null);
     setAttempt((n) => n + 1);
   }, []);
-  const signOut = useCallback(() => fbSignOut(firebase().auth), []);
+  const signOut = useCallback(() => {
+    const auth = firebase().auth;
+    try { if (auth.currentUser) sessionStorage.removeItem("myai.request." + auth.currentUser.uid); } catch { /* storage may be unavailable */ }
+    return fbSignOut(auth);
+  }, []);
 
   const value = useMemo(
     () => ({ user, profile, bootstrapError, retry, signOut }),

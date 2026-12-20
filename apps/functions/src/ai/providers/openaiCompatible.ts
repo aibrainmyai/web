@@ -25,8 +25,8 @@ export interface OpenAICompatibleOptions {
 }
 
 type ChatCompletionsEvent = {
-  choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
+  choices?: { delta?: { content?: string | null; refusal?: string | null }; finish_reason?: string | null }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } } | null;
   error?: { code?: string | null; type?: string | null };
 };
 
@@ -74,25 +74,39 @@ export function createOpenAICompatibleAdapter(options: OpenAICompatibleOptions):
       }
       if (!res.ok || !res.body) throw new ProviderHttpError(name, res.status, res.ok ? "no_body" : await upstreamCode(res));
 
+      let done = false;
+      let refused = false;
+      let meter: StreamEvent | null = null;
       let finish: string | null = null;
       for await (const payload of readSseData(res.body as unknown as AsyncIterable<Uint8Array>)) {
-        if (payload === "[DONE]") break;
+        if (payload === "[DONE]") { done = true; break; }
         let event: ChatCompletionsEvent;
         try {
           event = JSON.parse(payload) as ChatCompletionsEvent;
         } catch {
-          continue;
+          throw new ProviderStreamError(name, "malformed_frame");
         }
         if (event.error) throw new ProviderStreamError(name, event.error.code ?? event.error.type ?? "unknown");
         const choice = event.choices?.[0];
+        if (choice) meter = null;
+        if (choice?.delta?.refusal || choice?.finish_reason === "content_filter") refused = true;
         const delta = choice?.delta?.content;
         if (delta) yield { type: "text", text: delta };
         if (choice?.finish_reason) finish = choice.finish_reason;
-        if (event.usage) {
-          yield { type: "usage", inputTokens: event.usage.prompt_tokens ?? 0, outputTokens: event.usage.completion_tokens ?? 0 };
+        if (event.usage && finish && (refused || finishReason(finish) !== "other")) {
+          const cached = event.usage.prompt_tokens_details?.cached_tokens;
+          const reasoning = event.usage.completion_tokens_details?.reasoning_tokens;
+          meter = {
+            type: "usage",
+            inputTokens: event.usage.prompt_tokens ?? null,
+            outputTokens: event.usage.completion_tokens ?? null,
+            ...(cached === undefined ? {} : { cachedInput: cached }),
+            ...(reasoning === undefined ? {} : { reasoning }),
+          };
         }
       }
-      yield { type: "finish", reason: finishReason(finish) };
+      if (done && finish && meter) yield meter;
+      yield { type: "finish", reason: refused ? "refusal" : done ? finishReason(finish) : "other" };
     },
   };
 }

@@ -52,6 +52,7 @@ export type PersonaId = (typeof personaIds)[number];
 /** One question to askAssistant. Without conversationId the server starts a new saved conversation. */
 export const askAssistantInput = z
   .object({
+    requestId: z.string().regex(/^[A-Za-z0-9]{20}$/),
     question: z.string().trim().min(1).max(2000),
     persona: z.enum(personaIds).optional(),
     conversationId: z
@@ -68,7 +69,8 @@ export const askAssistantInput = z
       .optional(),
     firstName: z.string().trim().max(40).optional(),
   })
-  .strict();
+  .strict()
+  .refine(d => !d.retryOf || !!d.conversationId, "retryOf needs conversationId");
 export type AskAssistantInput = z.infer<typeof askAssistantInput>;
 
 export const askAssistantOutput = z.object({ conversationId: z.string(), answer: z.string() });
@@ -91,6 +93,7 @@ export type AskAssistantErrorKind =
   | "stream"
   | "unknown"
   | "empty"
+  | "consent_required"
   | "not_configured"
   | "assignment_invalid";
 
@@ -105,6 +108,7 @@ export type AskAssistantErrorDetails = {
   /** The saved question, to pass as retryOf when trying again. */
   userMessageId?: string;
   partial?: boolean;
+  truncated?: boolean;
   model?: string;
   kind?: AskAssistantErrorKind;
   outcome?: "refused";

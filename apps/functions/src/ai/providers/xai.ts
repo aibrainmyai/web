@@ -70,7 +70,7 @@ export function createXaiAdapter(apiKey: string, fetchImpl: typeof fetch = fetch
         .join("");
       if (text) yield { type: "text", text };
       if (body.usage) {
-        yield { type: "usage", inputTokens: body.usage.input_tokens ?? 0, outputTokens: body.usage.output_tokens ?? 0 };
+        yield { type: "usage", inputTokens: body.usage.input_tokens ?? null, outputTokens: body.usage.output_tokens ?? null };
       }
       yield { type: "finish", reason: finishReason(body.status) };
     },

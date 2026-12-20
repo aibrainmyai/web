@@ -37,3 +37,22 @@ test("running cost totals: null is sticky, numbers add only to numbers", () => {
   assert.equal(addCost(0.5, null), null, "an unpriced call makes the total unavailable");
   assert.equal(addCost(0, null), null, "a pre-Milestone-2 zero does not hide unpriced usage");
 });
+
+import { nanoCost } from "../lib/core/repositories/usage.js";
+import { upperBound } from "../lib/core/repositories/budget.js";
+
+test("only verified bounds permit paid dispatch, cache and reasoning are subsets", () => {
+  for (const model of MODELS) assert.equal(upperBound(model), null);
+  const model = { provider: "openai", capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+    pricing: { inputPerMTok: 2, outputPerMTok: 3, cachedInputPerMTok: 1, source: "fixture", checkedOn: "fixture" } };
+  assert.equal(upperBound(model), 44576000);
+  assert.equal(nanoCost(model, { tokensIn: 10, cachedInput: 4, tokensOut: 5, reasoning: 3 }), 31000);
+  assert.equal(nanoCost(model, { tokensIn: 0, cachedInput: 0, tokensOut: 0 }), 0);
+  assert.equal(nanoCost(model, { tokensIn: 10, tokensOut: 0 }), null);
+  assert.equal(nanoCost(model, { tokensIn: null, tokensOut: 0 }), null);
+});
+
+test("reasoning subset cannot exceed measured output", () => {
+  const model = { pricing: { inputPerMTok: 1, outputPerMTok: 1 } };
+  assert.equal(nanoCost(model, { tokensIn: 3, tokensOut: 2, reasoning: 4 }), null);
+});

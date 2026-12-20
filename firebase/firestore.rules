@@ -3,22 +3,41 @@ rules_version = '2';
 // everything else (including every message) is written by Cloud Functions. PLAN section 11.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
+    function signedIn() {
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/account_deletions/$(request.auth.uid));
+    }
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function onlyChanges(fields) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function changed(field) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny([field]);
+    }
+    function stringField(field, max) {
+      return request.resource.data[field] is string && request.resource.data[field].size() > 0
+        && request.resource.data[field].size() <= max;
     }
 
     match /users/{uid} {
       allow read: if isOwner(uid);
       allow update: if isOwner(uid)
         && onlyChanges(['displayName', 'photoURL', 'language', 'preferredModelId', 'memoryEnabled', 'updatedAt'])
+        && (!changed("displayName") || stringField("displayName", 60))
+        && (!changed("photoURL") || request.resource.data.photoURL == null || stringField("photoURL", 2048))
+        && (!changed("preferredModelId") || request.resource.data.preferredModelId == null || stringField("preferredModelId", 128))
+        && (!changed("language") || request.resource.data.language in ["ms","en","zh","ta"])
+        && (!changed("memoryEnabled") || request.resource.data.memoryEnabled is bool)
         && request.resource.data.updatedAt == request.time;
       allow create, delete: if false;   // bootstrapAccount creates, deleteAccount deletes
 
       match /conversations/{cid} {
         allow read: if isOwner(uid);
-        allow update: if isOwner(uid) && onlyChanges(['title', 'archived', 'updatedAt']);
+        allow update: if isOwner(uid) && onlyChanges(['title', 'archived', 'updatedAt'])
+          && (!changed("title") || stringField("title", 120))
+          && (!changed("archived") || request.resource.data.archived is bool)
+          && request.resource.data.updatedAt == request.time;
         allow create, delete: if false;
         match /messages/{mid} {
           allow read: if isOwner(uid);
@@ -35,14 +54,12 @@ service cloud.firestore {
       match /devices/{deviceId} {
         allow read, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
-          && request.resource.data.keys().hasOnly(['fcmToken', 'platform', 'lastSeenAt']);
+          && request.resource.data.keys().hasOnly(['fcmToken', 'platform', 'lastSeenAt'])
+          && stringField("fcmToken", 4096) && request.resource.data.platform in ["ios", "android", "web"]
+          && (request.resource.data.lastSeenAt is timestamp || request.resource.data.lastSeenAt is int);
       }
-      match /consents/{type} {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid)
-          && request.resource.data.keys().hasOnly(['version', 'acceptedAt']);
-        allow update, delete: if false;
-      }
+      match /consents/{type} { allow read: if isOwner(uid); }
+      match /receipts/{version} { allow read: if isOwner(uid); }
     }
 
     match /subscriptions/{uid}     { allow read: if isOwner(uid); allow write: if false; }
@@ -54,7 +71,9 @@ service cloud.firestore {
     match /ai_config/{id}          { allow read, write: if false; }
     match /provider_health/{id}    { allow read, write: if false; }
     match /reports/{id} {
-      allow create: if signedIn() && request.resource.data.reporterUid == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(["reporterUid", "reason"])
+        && stringField("reason", 2000);
       allow read, update, delete: if false;
     }
 

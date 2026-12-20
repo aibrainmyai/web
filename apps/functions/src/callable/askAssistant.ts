@@ -1,9 +1,11 @@
+import { claimDispatch, reserve, releaseUnused, operation, checkpoint, stageOutcome, replay, settle, type Outcome } from "../core/repositories/operations.js";
+import { requireActive } from "../core/repositories/lifecycle.js";
+import { requireConsent } from "../core/repositories/consent.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
-import { REGION } from "../core/firebase.js";
+import { REGION, enforceFor } from "../core/firebase.js";
 import { plansRepo } from "../core/repositories/plans.js";
-import { usageRepo } from "../core/repositories/usage.js";
 import { conversationsRepo, type Turn } from "../core/repositories/conversations.js";
 import { DEFAULT_PERSONA, MAX_OUTPUT_TOKENS, PERSONA_IDS, systemPrompt } from "../assistant/personas.js";
 import { resolveRoute } from "../ai/registry.js";
@@ -19,7 +21,7 @@ import { classifyFailure, failureMessage, PARTIAL_MESSAGE, REFUSED_MESSAGE } fro
  *
  * - Provider keys live only in Secret Manager (GROQ_API_KEY, OPENAI_API_KEY) and never reach the browser.
  * - The provider and model come from the registry (ai/registry.ts). Groq answers only on development
- *   projects and in the emulator; elsewhere OpenAI's Milestone 1 model is used. There is no fallback
+ *   projects and in the emulator. Every real route requires verified limits and pricing. There is no fallback
  *   model or provider; users/{uid}.preferredModelId is ignored here.
  * - One daily chat is counted before the provider call. It is refunded only if the call fails before the
  *   first token. After that, the partial answer is saved with status "error" and the chat stays counted.
@@ -29,10 +31,16 @@ import { classifyFailure, failureMessage, PARTIAL_MESSAGE, REFUSED_MESSAGE } fro
  */
 
 const HISTORY_TURNS = 8;
+/** Drafts are diagnostic only and are never published, so a slow one must not hold up the answer. */
+const DRAFT_WAIT_MS = 2000;
+const TERMINAL_ATTEMPTS = 3;
+
+const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 // Mirrors askAssistantInput in packages/shared-schemas.
 const input = z
   .object({
+    requestId: z.string().regex(/^[A-Za-z0-9]{20}$/),
     question: z.string().trim().min(1).max(2000),
     persona: z.enum(PERSONA_IDS).optional(),
     conversationId: z
@@ -52,24 +60,35 @@ const input = z
 type Chunk = { type: "meta"; conversationId: string; userMessageId: string } | { type: "delta"; text: string };
 type Result = { conversationId: string; answer: string };
 
-export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
+// Dependencies are supplied by server code only. The callable payload cannot select a transport.
+export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = adapterFor, persistOutcome = stageOutcome, saveDraft = checkpoint) {
+  return onCall<unknown, Promise<Result>, Chunk>(
   {
     region: REGION,
     // Both secrets must exist for a deploy; an unused one holds the UNSET_SECRET placeholder.
     secrets: PROVIDER_SECRETS,
     timeoutSeconds: 180,
-    // App Check enforcement is switched on in phase 4 after a monitoring period (PLAN section 6).
-    enforceAppCheck: false,
+    maxInstances: 10,
+    enforceAppCheck: enforceFor("askAssistant"),
   },
   async (request, response) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
     const parsed = input.safeParse(request.data ?? {});
-    if (!parsed.success) throw new HttpsError("invalid-argument", "Invalid request.");
+    if (!parsed.success) {
+      if (!request.data || typeof request.data !== "object" || !("requestId" in request.data))
+        throw new HttpsError("failed-precondition", "Refresh MyAI to start a new chat request.");
+      throw new HttpsError("invalid-argument", "Invalid request.");
+    }
 
+    const deadline = Date.now() + 150_000;
+    await requireConsent(request.auth.uid);
     const persona = parsed.data.persona ?? DEFAULT_PERSONA;
+    const { requestId } = parsed.data;
+    const prior = await replay(request.auth.uid, requestId, { ...parsed.data, persona });
+    if (prior) return prior;
     // ai_config/assignments: null (on hold) means the default route; a bad assignment fails, never falls back.
     const assignment = await aiConfigRepo.assignmentFor(persona);
-    const resolved = resolveRoute(assignment, providerKeys());
+    const resolved = selectRoute(assignment, providerKeys());
     if ("error" in resolved) {
       if (resolved.error.reason === "not_configured") {
         throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.", { kind: "not_configured" });
@@ -84,7 +103,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     const modelId = route.modelId;
 
     const uid = request.auth.uid;
-    const { firstName, retryOf } = parsed.data;
+    const { retryOf } = parsed.data;
     let question = parsed.data.question;
     const existingId = parsed.data.conversationId ?? null;
     // Every persona shares one model, so offering Hang Tuah only helps when another persona was asked.
@@ -105,31 +124,8 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
       if (saved === null) throw new HttpsError("not-found", "The question to retry is no longer in this conversation.");
       question = saved;
     }
-    if (!(await usageRepo.consumeChat(uid, plan.chatsPerDay))) {
-      throw new HttpsError("resource-exhausted", "You have reached today's question limit. It resets at midnight, Malaysia time.");
-    }
-
-    let history: Turn[];
-    let conversationId: string;
-    let userMessageId: string;
-    try {
-      history = existingId ? await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, retryOf) : [];
-      if (existingId && retryOf) {
-        conversationId = existingId;
-        userMessageId = retryOf;
-      } else {
-        ({ conversationId, messageId: userMessageId } = await conversationsRepo.addUserMessage(uid, {
-          conversationId: existingId,
-          question,
-          modelId: modelId,
-          persona,
-        }));
-      }
-    } catch (err) {
-      await usageRepo.refundChat(uid).catch(() => {});
-      logger.error("askAssistant could not save the question", { uid, error: (err as Error).name });
-      throw new HttpsError("internal", "Your question could not be saved. Please try again.");
-    }
+    const { conversationId, userMessageId } = await reserve(uid, parsed.data.requestId,
+      { ...parsed.data, persona, question }, route.model);
 
     /** A client that disconnects makes sendChunk reject; generation continues so the answer is still saved. */
     async function send(chunk: Chunk) {
@@ -139,35 +135,61 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         /* client gone */
       }
     }
-    await send({ type: "meta", conversationId, userMessageId });
 
     let text = "";
-    let tokensIn = 0;
-    let tokensOut = 0;
+    let tokensIn: number | null = null;
+    let tokensOut: number | null = null;
+    let cachedInput: number | undefined;
+    let reasoning: number | undefined;
     let finish: FinishReason | null = null;
     let refusalCategory: string | null = null;
-    // Once per provider call, failed or not: tokens per model, cost only from verified pricing (else null).
-    const saveTokens = () => usageRepo.recordModelUsage(uid, route.model, tokensIn, tokensOut).catch(() => {});
-    // Daily per-model health counters (no user id, no text). Never allowed to affect the answer.
+    const ref = operation(uid, requestId);
+    let nextCheckpoint = Date.now() + 5000;
+    let closed: HttpsError | undefined;
+    let failure: ReturnType<typeof classifyFailure> | undefined;
     const startedAt = Date.now();
-    const health = (outcome: HealthOutcome) =>
-      providerHealthRepo.record(route.model, outcome, Date.now() - startedAt).catch(() => {});
-
-    const adapter = adapterFor(route.provider, route.apiKey);
-
+    let history: Turn[] = [];
+    let adapter: ReturnType<typeof adapterFor>;
+    try {
+      if (existingId) history = await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, userMessageId);
+      await send({ type: "meta", conversationId, userMessageId });
+      await requireActive(uid);
+      adapter = selectAdapter(route.provider, route.apiKey);
+      await claimDispatch(uid, requestId, deadline);
+    } catch (err) {
+      // Nothing was sent to the provider. Free the quota, hold and thread now; the worker is the fallback.
+      await releaseUnused(ref).catch(() => logger.warn("unused reservation left for recovery", { requestId }));
+      if (err instanceof HttpsError) throw err;
+      logger.error("chat setup failed before dispatch", { requestId });
+      throw new HttpsError("unavailable", "The assistant could not start this reply. Please try again.", { conversationId, userMessageId });
+    }
     try {
       const events = adapter.stream({
         model: modelId,
-        system: systemPrompt(persona, firstName),
+        system: systemPrompt(persona),
         messages: [...history, { role: "user", content: question }],
         maxOutputTokens: MAX_OUTPUT_TOKENS,
-        signal: AbortSignal.timeout(170_000),
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
       });
       for await (const event of events) {
         if (event.type === "text") {
           text += event.text;
+          if (Date.now() >= nextCheckpoint) {
+            // A closed turn or account ends delivery. A storage fault only skips this draft.
+            const draft = saveDraft(ref, text).catch((err: unknown) => {
+              if (err instanceof HttpsError) closed = err;
+              else logger.warn("chat draft not saved", { requestId });
+            });
+            await Promise.race([draft, pause(DRAFT_WAIT_MS)]);
+            if (closed) throw closed;
+            nextCheckpoint = Date.now() + 5000;
+          }
           await send({ type: "delta", text: event.text });
         } else if (event.type === "usage") {
+          if (![event.inputTokens, event.outputTokens, event.cachedInput, event.reasoning]
+              .every(n => n == null || (Number.isSafeInteger(n) && n >= 0))) throw new Error("Invalid provider meter");
+          cachedInput = event.cachedInput;
+          reasoning = event.reasoning;
           tokensIn = event.inputTokens;
           tokensOut = event.outputTokens;
         } else {
@@ -176,108 +198,66 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
         }
       }
     } catch (err) {
-      const failure = classifyFailure(err);
-      const upstream = failure.status === undefined ? {} : { upstreamStatus: failure.status, upstreamCode: failure.code ?? "" };
-      // Status, code and error name only: provider error text can echo the user's message.
-      logger.error("askAssistant provider call failed", {
-        uid,
-        provider: route.provider,
-        model: modelId,
-        persona,
-        kind: failure.kind,
-        ...upstream,
-        error: (err as Error | null)?.name,
-        afterText: !!text,
-      });
-      await saveTokens();
-      await health({ result: "failed", kind: failure.kind, status: failure.status, afterText: !!text });
-      if (!text) {
-        // Failed before the first token: give the daily chat back. The saved question stays in the thread.
-        await usageRepo.refundChat(uid).catch(() => {});
-        throw new HttpsError("unavailable", failureMessage(failure, modelId), {
-          ...offer,
-          kind: failure.kind,
-          model: modelId,
-          conversationId,
-          userMessageId,
-          ...upstream,
-        });
-      }
-      // Failed after text started: keep the partial answer, mark it failed, keep the chat counted.
-      await conversationsRepo
-        .addAssistantMessage(uid, conversationId, {
-          parentId: userMessageId,
-          content: text,
-          status: "error",
-          modelId: modelId,
-          persona,
-          tokensIn,
-          tokensOut,
-        })
-        .catch(() => logger.error("askAssistant could not save a partial answer", { uid, conversationId }));
-      throw new HttpsError("unavailable", PARTIAL_MESSAGE, {
-        ...offer,
-        kind: failure.kind,
-        model: modelId,
-        conversationId,
-        userMessageId,
-        partial: true,
-      });
+      if (closed) throw new HttpsError("unavailable", "Reply persistence is pending.", { conversationId });
+      tokensIn = null;
+      tokensOut = null;
+      failure = classifyFailure(err);
     }
 
-    await saveTokens();
-    await health({ result: finish === "refusal" ? "refused" : text ? "ok" : "empty" });
-
-    // A refusal is the provider's decision, not a failure: it is saved and shown as declined, the chat
-    // stays counted, no other persona is offered, and nothing is retried on another model or provider.
-    // Text that streamed before the refusal is not kept.
+    const details = { conversationId, userMessageId, model: modelId };
+    const result: Outcome = {
+      text, tokensIn, tokensOut, status: "complete",
+      ...(cachedInput === undefined ? {} : { cachedInput }),
+      ...(reasoning === undefined ? {} : { reasoning }),
+    };
+    let health: HealthOutcome = { result: "ok" };
     if (finish === "refusal") {
-      await conversationsRepo
-        .addAssistantMessage(uid, conversationId, {
-          parentId: userMessageId,
-          content: "",
-          status: "refused",
-          refusalCategory,
-          modelId: modelId,
-          persona,
-          tokensIn,
-          tokensOut,
-        })
-        .catch(() => logger.error("askAssistant could not save a refusal", { uid, conversationId }));
-      logger.warn("askAssistant refused", { uid, conversationId, provider: route.provider, model: modelId, persona, refusalCategory, tokensIn, tokensOut });
-      throw new HttpsError("failed-precondition", REFUSED_MESSAGE, {
-        outcome: "refused",
-        refusalCategory,
-        model: modelId,
-        conversationId,
-        userMessageId,
-      });
+      result.text = "";
+      result.status = "refused";
+      result.error = { message: REFUSED_MESSAGE, details: { ...details, outcome: "refused", refusalCategory } };
+      health = { result: "refused" };
+    } else if (failure || !text || finish !== "stop") {
+      result.status = "error";
+      const upstream = failure?.status === undefined ? {} : { upstreamStatus: failure.status, upstreamCode: failure.code ?? "" };
+      let message = "The AI service returned an empty answer. Please try again.";
+      if (failure) message = failureMessage(failure, modelId);
+      if (finish === "length") message = "The answer reached its output limit.";
+      else if (text) message = PARTIAL_MESSAGE;
+      result.error = {
+        message, details: { ...offer, ...details, ...upstream, truncated: finish === "length", kind: failure?.kind ?? (text ? "stream" : "empty"), partial: !!text },
+      };
+      health = failure || text
+        ? { result: "failed", kind: failure?.kind ?? "stream", status: failure?.status, afterText: !!text }
+        : { result: "empty" };
     }
 
-    if (!text) {
-      await usageRepo.refundChat(uid).catch(() => {});
-      throw new HttpsError(
-        "unavailable",
-        finish === "length"
-          ? "The model used its whole output allowance before writing an answer. Please try again."
-          : "The AI service returned an empty answer. Please try again.",
-        { ...offer, kind: "empty", model: modelId, conversationId, userMessageId },
-      );
+    // Both writes are idempotent, so a transient outage is retried here. The provider is never called again.
+    let settled: boolean | undefined;
+    for (let attempt = 1; settled === undefined; attempt++) {
+      try {
+        await persistOutcome(ref, result);
+        settled = await settle(ref, result);
+      } catch (err) {
+        if (err instanceof HttpsError || attempt === TERMINAL_ATTEMPTS || Date.now() >= deadline) {
+          logger.error("chat settlement unconfirmed", { requestId });
+          throw new HttpsError("unavailable", "Saving the answer is unconfirmed. Check history before sending again.", details);
+        }
+        await pause(250 * 2 ** attempt);
+      }
     }
-
-    await conversationsRepo
-      .addAssistantMessage(uid, conversationId, {
-        parentId: userMessageId,
-        content: text,
-        status: "complete",
-        modelId: modelId,
-        persona,
-        tokensIn,
-        tokensOut,
-      })
-      .catch(() => logger.error("askAssistant could not save the answer", { uid, conversationId }));
-    logger.info("askAssistant", { uid, conversationId, provider: route.provider, model: modelId, persona, tokensIn, tokensOut, finish });
-
+    if (!settled) {
+      // Settled earlier, by the worker or by a commit whose acknowledgement was lost. Report what was saved.
+      const stored = await replay(uid, requestId, { ...parsed.data, persona });
+      if (stored) return stored;
+      throw new HttpsError("unavailable", "Saving the answer is unconfirmed. Check history before sending again.", details);
+    }
+    await providerHealthRepo.record(route.model, health, Date.now() - startedAt)
+      .catch(() => logger.warn("provider health write failed", { requestId }));
+    if (result.error) throw new HttpsError(result.status === "refused" ? "failed-precondition" : "unavailable",
+      result.error.message, result.error.details);
     return { conversationId, answer: text };
   },
 );
+}
+
+export const askAssistant = createAskAssistant();

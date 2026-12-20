@@ -1,4 +1,4 @@
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type Transaction } from "firebase-admin/firestore";
 import { db } from "../firebase.js";
 
 /**
@@ -41,7 +41,10 @@ export const conversationsRepo = {
    * and so is `excludeId` (the question being retried, which is sent separately).
    */
   async recentTurns(uid: string, cid: string, max: number, excludeId?: string): Promise<Turn[]> {
-    const snap = await convRef(uid, cid).collection("messages").orderBy("createdAt", "desc").limit(max * 2 + 1).get();
+    const messages = convRef(uid, cid).collection("messages");
+    let query = messages.orderBy("createdAt", "desc");
+    if (excludeId) query = query.startAfter(await messages.doc(excludeId).get());
+    const snap = await query.limit(max * 2 + 1).get();
     const turns: Turn[] = [];
     for (const d of snap.docs) {
       if (d.id === excludeId) continue;
@@ -61,16 +64,16 @@ export const conversationsRepo = {
    * Saves the user's message, creating the conversation first when `conversationId` is null.
    * The title is the first 60 characters of the question.
    */
-  async addUserMessage(
+  addUserMessage(
+    batch: Transaction,
     uid: string,
+    cid: string,
+    mid: string,
     input: { conversationId: string | null; question: string; modelId: string; persona: string },
-  ): Promise<{ conversationId: string; messageId: string }> {
-    const conv = input.conversationId
-      ? convRef(uid, input.conversationId)
-      : db.collection("users").doc(uid).collection("conversations").doc();
-    const msg = conv.collection("messages").doc();
+  ) {
+    const conv = convRef(uid, cid);
+    const msg = conv.collection("messages").doc(mid);
     const now = FieldValue.serverTimestamp();
-    const batch = db.batch();
     if (!input.conversationId) {
       batch.create(conv, {
         title: firstChars(input.question, TITLE_CHARS),
@@ -100,19 +103,22 @@ export const conversationsRepo = {
     });
     batch.update(conv, {
       messageCount: FieldValue.increment(1),
+      latestUserMessageId: mid,
       preview: firstChars(input.question, PREVIEW_CHARS),
       lastMessageAt: now,
       updatedAt: now,
     });
-    await batch.commit();
-    return { conversationId: conv.id, messageId: msg.id };
   },
 
   /** Saves the assistant's answer. `status: "error"` keeps the partial text of a stream that failed. */
-  async addAssistantMessage(
+  addAssistantMessage(
+    batch: Transaction,
+    answerId: string,
     uid: string,
     cid: string,
     input: {
+      updatePreview: boolean;
+      truncated: boolean;
       parentId: string;
       content: string;
       status: AssistantStatus;
@@ -120,14 +126,13 @@ export const conversationsRepo = {
       refusalCategory?: string | null;
       modelId: string;
       persona: string;
-      tokensIn: number;
-      tokensOut: number;
+      tokensIn: number | null;
+      tokensOut: number | null;
     },
-  ): Promise<void> {
+  ) {
     const conv = convRef(uid, cid);
     const now = FieldValue.serverTimestamp();
-    const batch = db.batch();
-    batch.create(conv.collection("messages").doc(), {
+    batch.create(conv.collection("messages").doc(answerId), {
       role: "assistant",
       content: input.content,
       attachmentIds: [],
@@ -138,17 +143,16 @@ export const conversationsRepo = {
       status: input.status,
       ...(input.status === "refused" ? { refusalCategory: input.refusalCategory ?? null } : {}),
       parentId: input.parentId,
+      ...(input.truncated ? { truncated: true } : {}),
       rating: 0,
       createdAt: now,
     });
     batch.update(conv, {
       messageCount: FieldValue.increment(1),
       // A refusal has no text; the preview keeps showing the question.
-      ...(input.content ? { preview: firstChars(input.content, PREVIEW_CHARS) } : {}),
-      persona: input.persona,
-      lastMessageAt: now,
+      ...(input.content && input.updatePreview ? { preview: firstChars(input.content, PREVIEW_CHARS) } : {}),
+      ...(input.updatePreview ? { persona: input.persona, lastMessageAt: now } : {}),
       updatedAt: now,
     });
-    await batch.commit();
   },
 };

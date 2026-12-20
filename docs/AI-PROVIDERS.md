@@ -1,4 +1,4 @@
-# AI providers (Milestone 2)
+# AI providers and Phase 1.1 admission
 
 How `askAssistant` chooses a provider and model, what it records, and how to change or deploy it safely.
 Status labels used below: **Implemented** (code and automated tests), **Mock-tested** (exercised end to end against the local mock only), **Live-tested** (answered by the real provider through this code).
@@ -7,13 +7,13 @@ Status labels used below: **Implemented** (code and automated tests), **Mock-tes
 
 | Provider | API | Status | Models in the registry |
 |---|---|---|---|
-| OpenAI | Chat Completions, streamed | Implemented, not live-tested in Milestone 2 | `gpt-5.4-nano` (unverified, the production default), `gpt-6-luna` (unverified, unassigned) |
+| OpenAI | Chat Completions, streamed | Implemented, not live-tested in Milestone 2 | `gpt-5.4-nano` (unverified production candidate), `gpt-6-luna` (unverified, unassigned) |
 | Groq | OpenAI-compatible Chat Completions, streamed | Implemented; live-tested on the emulator 13 Dec 2026 | `openai/gpt-oss-120b` (verified, **development only**) |
 | Anthropic | Messages API via `@anthropic-ai/sdk` 1.20.0, streamed | Implemented, unit-tested with a fake client; no live call | none |
 | xAI | Responses API, `store: false`, **not streamed** | Implemented, unit-tested with a fake transport; no live call | none |
 | Mock | local, no network | Implemented, mock-tested end to end | `mock` (emulator only) |
 
-Nothing in Milestone 2 changes which model answers production users: `gpt-5.4-nano` on OpenAI, as in Milestone 1. Persona assignments are on hold.
+Phase 1 blocks unverified routes, including the current production candidate. Before qualification record account entitlement, exact model, API, dated rates, token limits and sanitized streaming, usage and persistence results from an approved capped smoke test. Persona assignments are on hold.
 
 ## Code map (`apps/functions/src`)
 
@@ -39,7 +39,7 @@ Nothing in Milestone 2 changes which model answers production users: `gpt-5.4-na
 
 **Groq is development-only, enforced on the server.** `groqAllowed()` is true only when the runtime project (`GCLOUD_PROJECT`, else `FIREBASE_CONFIG.projectId`) is in `GROQ_ALLOWED_PROJECTS` (`["myai-fc5fa"]`), or in the emulator on a `demo-` project. On `myai-prod` or any unknown project Groq is skipped even if `GROQ_API_KEY` holds a key. Setting `FUNCTIONS_EMULATOR=true` on a real project does not open it.
 
-**Assignments (on hold).** `ai_config/assignments` holds `{ personas: { "hang-tuah": null, "hang-jebat": null, "hang-lekir": null } }`. `null` or a missing document means the default route: Groq where allowed and keyed, otherwise OpenAI `gpt-5.4-nano`, otherwise "not configured". A non-null value must be a registry key (`"<provider>:<model id>"`) of a **verified** model that may run on this project and has a key; anything else makes that persona's questions fail with "This assistant's model is not available on the server right now." It never falls back to the default. The document is server-only (Firestore rules) and cached for up to 60 seconds per instance.
+**Assignments (on hold).** `ai_config/assignments` holds `{ personas: { "hang-tuah": null, "hang-jebat": null, "hang-lekir": null } }`. `null` or a missing document means the default route: Groq where allowed and keyed, otherwise a verified OpenAI default, otherwise "not configured". A non-null value must be a registry key (`"<provider>:<model id>"`) of a **verified** model that may run on this project and has a key; anything else makes that persona's questions fail with "This assistant's model is not available on the server right now." It never falls back to the default. The document is server-only (Firestore rules) and cached for up to 60 seconds per instance.
 
 **Refusals.** When a provider ends with a refusal (Anthropic `stop_reason: "refusal"`; the mock's `#mock-refusal`), askAssistant:
 - saves the assistant message with `status: "refused"`, empty `content` and `refusalCategory`;
@@ -74,7 +74,7 @@ Before any deploy, also:
 2. Deploy the new Firestore rules with the functions (`ai_config` and `provider_health` are closed; the catch-all already closed them, so this only makes it explicit).
 3. Expect two new Firestore writes per question (usage per model and health) and one cached read of `ai_config/assignments`.
 
-**Rollback.** Redeploy the previous functions build (Milestone 1, `main` at `337f13c`). Data written by Milestone 2 is additive (`byModel`, `refusalCategory`, `provider_health`, `ai_config`) and is ignored by Milestone 1 code. Refused messages saved with `status: "refused"` show as completed empty replies in a Milestone 1 web build.
+**Rollback.** Follow the release compatibility matrix in FIREBASE-SETUP.md.
 
 ## Changing a model
 
@@ -98,3 +98,12 @@ OpenAI's deprecations page (checked 14 Dec 2026) lists `gpt-5.4-nano` for shutdo
 - Anthropic: `max_tokens` is the shared 8192; on models where thinking is on by default it counts against that limit. Untested until a model is verified.
 - No provider was called live during Milestone 2 work; the mock and fakes cover the code paths.
 - The emulator end-to-end test cannot exercise assignments, because the mock override takes precedence; assignment validation is covered by unit tests.
+
+## Phase 1 spending and recovery
+
+Every real route requires verified pricing and capabilities. Only qualified compatible Chat Completions routes have a cost bound. All current rates remain unavailable. The server-only spending/service record holds enabled, ceiling, spent, held, perMinute and maxConcurrent. Amounts use integer nano-USD, and the cumulative ceiling includes unresolved liabilities from prior days. Set enabled false to stop further paid admission. Never reset held or spent for a date change. No production figures have been selected.
+
+Each intentional generation gets a server-issued request ID. The 24-hour admission/replay window uses server time. Unknown and expired identities fail closed. Retain dispatching operations through recovery and exclude them from automated purges. Only a new user action may start another attempt. For uncertain charges reconcile provider_charges by operation ID with approved provider records using the admin-only reconcileCharge helper. The original daily ledger retains the uncertainty of the contemporaneous measurement. Do not use a missing usage report as evidence of zero cost.
+
+
+A turn that fails before its dispatch claim is refunded immediately by the handler. The worker refunds a reserved turn with no dispatch claim after the recovery deadline when the handler could not. A failed or slow draft write never ends a reply. Terminal writes are attempted up to three times without calling the provider again. A dispatching turn with missing terminal evidence keeps its potential provider charge. An original measurement stays on the operation and charge record. Verified reconciliation records a separate adjustment, updates aggregate exposure and updates reconciled_provider_days. Use a non-personal billing evidence reference. Validate the reference against the provider statement before running the privileged helper.

@@ -56,6 +56,7 @@ export function JarvisMessage({ role, content, status, name = "MyAI", nameColor,
           {status === "error" && (
             <p className="mt-2 text-xs text-danger">{content ? "This reply failed before it finished." : "This reply failed."}</p>
           )}
+          {status === "truncated" && <p className="mt-2 text-xs text-text-muted">Output limit reached.</p>}
           {status === "stopped" && <p className="mt-2 text-xs text-text-muted">Stopped.</p>}
           {status === "refused" && (
             <p className={`text-xs text-text-muted ${content ? "mt-2" : ""}`}>Declined by the AI provider&apos;s safety policy.</p>

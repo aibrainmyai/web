@@ -57,7 +57,7 @@ test("runtimeProject reads GCLOUD_PROJECT, then FIREBASE_CONFIG", () => {
   assert.equal(groqAllowed({ FIREBASE_CONFIG: JSON.stringify({ projectId: "myai-prod" }) }), false);
 });
 
-test("default route: Groq on dev and emulator, OpenAI in production even with a Groq key", () => {
+test("default route: Groq on dev and emulator, no unverified production default", () => {
   for (const env of [DEV, EMU]) {
     const { route } = resolveRoute(null, KEYS, env);
     assert.equal(route.provider, "groq");
@@ -65,15 +65,15 @@ test("default route: Groq on dev and emulator, OpenAI in production even with a 
     assert.equal(route.apiKey, "gsk_test");
     assert.equal(route.source, "default");
   }
-  const { route } = resolveRoute(null, KEYS, PROD);
-  assert.equal(route.provider, "openai");
-  assert.equal(route.modelId, "gpt-5.4-nano");
-  assert.equal(route.apiKey, "sk-test");
+  const result = resolveRoute(null, KEYS, PROD);
+  assert.equal(result.route, undefined);
+  assert.equal(result.error.reason, "not_configured");
+  assert.ok(!JSON.stringify(result).includes(KEYS.openai));
 });
 
-test("default route: OpenAI when the Groq key is empty or the placeholder; error when nothing is usable", () => {
+test("default route: reject unverified OpenAI when the Groq key is empty or the placeholder; error when nothing is usable", () => {
   for (const groq of [undefined, "", "  ", UNSET_SECRET]) {
-    assert.equal(resolveRoute(null, { groq, openai: "sk-test" }, DEV).route.provider, "openai");
+    assert.equal(resolveRoute(null, { groq, openai: "sk-test" }, DEV).error.reason, "not_configured");
   }
   assert.deepEqual(resolveRoute(null, { groq: "gsk_test", openai: UNSET_SECRET }, PROD).error.reason, "not_configured");
   assert.deepEqual(resolveRoute(null, {}, DEV).error.reason, "not_configured");
@@ -122,7 +122,7 @@ test("mock: only in the demo emulator with the override set", () => {
   assert.equal(route.provider, "mock");
   assert.equal(route.modelId, "mock");
   assert.equal(route.source, "mock");
-  assert.equal(resolveRoute(null, KEYS, { ...PROD, AI_PROVIDER_OVERRIDE: "mock" }).route.provider, "openai");
+  assert.equal(resolveRoute(null, KEYS, { ...PROD, AI_PROVIDER_OVERRIDE: "mock" }).error.reason, "not_configured");
   assert.equal(adapterFor("mock", "").name, "mock");
 });
 
@@ -162,4 +162,27 @@ test("mock: tags rehearse each outcome", async () => {
     (e) => e instanceof ProviderStreamError,
   );
   assert.ok(textOf(seen).startsWith("[MOCK]"));
+});
+
+import { attestationRequired } from "../lib/core/firebase.js";
+import { PERSONA_IDS, systemPrompt } from "../lib/assistant/personas.js";
+
+test("attestation defaults closed outside demo emulators and persona prompts isolate profile strings", () => {
+  assert.equal(attestationRequired(EMU), false);
+  assert.equal(attestationRequired(PROD), true);
+  assert.equal(attestationRequired({ ...PROD, FUNCTIONS_EMULATOR: "true" }), true);
+  assert.equal(attestationRequired({ ...PROD, APP_CHECK_MODE: "monitor" }), false);
+  assert.equal(attestationRequired({ ...PROD, APP_CHECK_MODE: "invalid" }), true);
+  const prompts = PERSONA_IDS.map(id => systemPrompt(id, "untrusted-display-name"));
+  assert.equal(new Set(prompts).size, 3);
+  for (const prompt of prompts) assert.ok(!prompt.includes("untrusted-display-name"));
+});
+
+test("staged attestation validates rollout configuration and selects enrolled endpoints", async () => {
+  const { enforceFor } = await import("../lib/core/firebase.js");
+  const env = { ...PROD, APP_CHECK_MODE: "monitor", APP_CHECK_ENFORCE_ENDPOINTS: "issueChatRequest,askAssistant" };
+  assert.equal(enforceFor("askAssistant", env), true);
+  assert.equal(enforceFor("bootstrapAccount", env), false);
+  assert.throws(() => enforceFor("askAssistant", { ...env, APP_CHECK_MODE: "monitr" }));
+  assert.throws(() => enforceFor("askAssistant", { ...env, APP_CHECK_ENFORCE_ENDPOINTS: "wrong-name" }));
 });

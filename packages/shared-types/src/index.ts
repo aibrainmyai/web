@@ -59,12 +59,13 @@ export interface Message {
   modelId: string | null;
   /** Persona that wrote an assistant message; null on user messages. */
   persona?: string | null;
-  tokensIn: number;
-  tokensOut: number;
+  tokensIn: number | null;
+  tokensOut: number | null;
   status: MessageStatus;
   /** Only on status "refused": the provider's refusal category, or null when it gave none. */
   refusalCategory?: string | null;
   parentId: string | null;
+  truncated?: boolean;
   rating: -1 | 0 | 1;
   createdAt: TimestampLike;
 }

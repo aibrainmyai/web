@@ -1,6 +1,7 @@
 {
   "functions": [{ "source": "../..", "codebase": "default", "runtime": "nodejs24" }],
   "emulators": {
+    "storage": { "port": 19199 },
     "auth": { "port": 19099 },
     "firestore": { "port": 18080 },
     "functions": { "port": 15001 },

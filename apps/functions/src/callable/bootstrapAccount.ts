@@ -1,7 +1,7 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 import { z } from "zod";
-import { auth, REGION } from "../core/firebase.js";
+import { REGION, enforceFor } from "../core/firebase.js";
 import { usersRepo } from "../core/repositories/users.js";
 
 // Mirrors bootstrapAccountInput in packages/shared-schemas. The functions build will import the
@@ -9,14 +9,12 @@ import { usersRepo } from "../core/repositories/users.js";
 const input = z.object({ language: z.enum(["en", "ms", "zh", "ta"]).optional() }).strict();
 
 /**
- * Called by the app on first sign-in (PLAN section 12, step 2). Creates users/{uid} and sets the
- * default role claim. Safe to call more than once.
+ * Called by the app on first sign-in (PLAN section 12, step 2). Creates users/{uid} with the default profile role. Safe to call more than once.
  */
 export const bootstrapAccount = onCall(
   {
     region: REGION,
-    // App Check enforcement is switched on in phase 4 after a monitoring period (PLAN section 6).
-    enforceAppCheck: false,
+    enforceAppCheck: enforceFor("bootstrapAccount"),
   },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
@@ -35,11 +33,6 @@ export const bootstrapAccount = onCall(
       photoURL: typeof token.picture === "string" ? token.picture : null,
       language: parsed.data.language ?? "en",
     });
-
-    if (!token.role) {
-      const user = await auth.getUser(uid);
-      await auth.setCustomUserClaims(uid, { ...(user.customClaims ?? {}), role: "user" });
-    }
 
     // Never log message text or personal data; uid only (PLAN section 14).
     logger.info("bootstrapAccount", { uid, created });

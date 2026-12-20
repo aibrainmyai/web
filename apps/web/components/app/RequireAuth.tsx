@@ -29,7 +29,8 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       </div>
     );
   if (!profile) return <Spinner label="Setting up your account" />;
-  return <ConsentGate uid={user.uid}>{children}</ConsentGate>;
+  if (pathname === "/settings") return <>{children}</>;
+  return <ConsentGate key={user.uid} uid={user.uid}>{children}</ConsentGate>;
 }
 
 /**
@@ -43,15 +44,20 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
 
   useEffect(() => {
     let live = true;
+    const renew = () => setState("needed");
+    window.addEventListener("myai-consent-required", renew);
     hasCurrentConsents(uid)
       .then((ok) => live && setState(ok ? "ok" : "needed"))
-      .catch(() => live && setState("needed"));
+      .catch(() => live && setError("Cannot verify the current notices. Reload to try again."));
     return () => {
       live = false;
+      window.removeEventListener("myai-consent-required", renew);
     };
   }, [uid]);
 
-  if (state === "checking") return <Spinner />;
+  const { signOut } = useAuth();
+  const accountActions = <div><a href="/settings">Account settings</a> <Button onClick={signOut}>Sign out</Button></div>;
+  if (state === "checking") return error ? <><Notice tone="error">{error}</Notice>{accountActions}</> : <Spinner />;
   if (state === "ok") return <>{children}</>;
 
   return (
@@ -66,7 +72,7 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
             You accept the <a className="text-primary-soft underline" href="/terms" target="_blank">terms of use</a> and
             the <a className="text-primary-soft underline" href="/privacy" target="_blank">privacy notice</a>.
           </li>
-          <li>Your messages and files are sent to MyAI&apos;s AI provider, outside Malaysia, to generate replies.</li>
+          <li>Your messages are sent to MyAI&apos;s AI provider, outside Malaysia, to generate replies.</li>
           <li>AI answers can be wrong. Check anything important.</li>
         </ul>
         {error && <div className="mb-4"><Notice tone="error">{error}</Notice></div>}
@@ -88,6 +94,7 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
         >
           I agree, continue
         </Button>
+        {accountActions}
       </div>
     </div>
   );

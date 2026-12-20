@@ -41,5 +41,14 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "operations", "fieldPath": "purgeAt", "indexes": [
+      { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+    ] },
+    { "collectionGroup": "operations", "fieldPath": "recoverAt", "indexes": [
+      { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+    ] },
+    { "collectionGroup": "operations", "fieldPath": "terminal", "indexes": [] },
+    { "collectionGroup": "operations", "fieldPath": "draft", "indexes": [] }
+  ]
 }

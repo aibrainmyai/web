@@ -15,6 +15,21 @@ import type {
  */
 export function createApiClient(functions: Functions) {
   return {
+    async chatRequestStatus(requestId: string, cancelUnused = false) {
+      const call = httpsCallable<{ requestId: string; cancelUnused: boolean }, { state: string; outcome?: string | null; conversationId: string | null }>(functions, "chatRequestStatus");
+      return (await call({ requestId, cancelUnused })).data;
+    },
+    async deleteAccount() {
+      const call = httpsCallable<{ confirm: true }, { receipt: string }>(functions, "deleteAccount");
+      return (await call({ confirm: true })).data;
+    },
+    async issueChatRequest() {
+      const result = await httpsCallable<{}, { requestId: string }>(functions, "issueChatRequest")({});
+      return result.data.requestId;
+    },
+    async acceptConsent(version: string) {
+      await httpsCallable(functions, "acceptConsent")({ version, accepted: true });
+    },
     async bootstrapAccount(input: BootstrapAccountInput = {}): Promise<BootstrapAccountOutput> {
       const call = httpsCallable<BootstrapAccountInput, BootstrapAccountOutput>(functions, "bootstrapAccount");
       const res = await call(input);

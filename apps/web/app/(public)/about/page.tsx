@@ -7,13 +7,11 @@ export default function AboutPage() {
   return (
     <PageShell title="About MyAI" intro="MyAI is a personal assistant built in Malaysia, for the way Malaysians talk, work and learn.">
       <p className="text-text-muted">
-        Most assistants treat English as the default and everything else as an afterthought. MyAI is built to work as
-        well in Bahasa Melayu, Chinese and Tamil as it does in English, with templates and tools shaped around local
-        needs. Hang Tuah, Hang Jebat and Hang Lekir are the face of that: named assistants you brief, not a generic chatbot.
+        Choose Hang Tuah, Hang Jebat or Hang Lekir for a conversation in Bahasa Melayu, English, Chinese or Tamil.
+        Each persona uses a different speaking style.
       </p>
       <p className="text-text-muted">
-        One account works on the web and on our Android and iOS apps, so your conversations, files and preferences go
-        wherever you do.
+        Sign in on the web to reopen your saved conversations and manage your account preferences.
       </p>
     </PageShell>
   );

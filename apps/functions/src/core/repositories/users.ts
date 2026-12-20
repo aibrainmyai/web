@@ -1,4 +1,5 @@
 import { FieldValue } from "firebase-admin/firestore";
+import { requireActive } from "./lifecycle.js";
 import { db } from "../firebase.js";
 
 export type Language = "en" | "ms" | "zh" | "ta";
@@ -18,6 +19,7 @@ export const usersRepo = {
   async createIfMissing(uid: string, profile: NewProfile): Promise<boolean> {
     const ref = db.collection("users").doc(uid);
     return db.runTransaction(async (tx) => {
+      await requireActive(uid, tx);
       const snap = await tx.get(ref);
       if (snap.exists) return false;
       tx.create(ref, {
