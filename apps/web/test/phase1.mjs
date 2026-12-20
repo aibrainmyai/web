@@ -18,15 +18,16 @@ try {
     await delay(500);
   }
   browser = await chromium.launch({ channel: "chrome", headless: true });
-  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
-  await page.route("**/*", route => {
+  const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+  await context.route("**/*", route => {
     const { hostname } = new URL(route.request().url());
     return hostname === "127.0.0.1" ? route.continue() : route.abort();
   });
-  await page.addInitScript(() => {
+  await context.addInitScript(() => {
     delete window.SpeechRecognition;
     delete window.webkitSpeechRecognition;
   });
+  const page = await context.newPage();
   const button = name => page.getByRole("button", { name, exact: true });
   await page.goto(origin + "/register");
   await page.locator("[name=displayName]").fill("Demo Tester");
@@ -78,6 +79,108 @@ try {
   await page.getByText("Smoke history", { exact: true }).last().waitFor();
   await button("Archive").click();
   await page.getByRole("main").getByText("No conversations yet.").waitFor();
+  await page.setViewportSize({ width: 1360, height: 900 });
+  // Each recovery case starts from its own page load and is reported separately.
+  const failures = [];
+  async function check(name, run) {
+    try {
+      // A ticket or an exhausted quota left by one case must not decide the next.
+      if ((await readChats()) >= 20) await writeChats(startingChats);
+      await page.goto(origin + "/usage");
+      await page.evaluate(() => {
+        for (const key of Object.keys(localStorage)) if (key.startsWith("myai.request.")) localStorage.removeItem(key);
+      });
+      await run();
+      console.log("PASS " + name);
+    } catch (error) {
+      failures.push(name);
+      console.log("FAIL " + name + ": " + String(error.message).split("\n")[0], error.actual ?? "", error.expected ?? "");
+    }
+  }
+  const owner = { Authorization: "Bearer owner", "Content-Type": "application/json" };
+  const accounts = await fetch("http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/demo-myai/accounts:query",
+    { method: "POST", headers: owner, body: "{}" }).then(r => r.json());
+  const uid = accounts.userInfo.find(account => account.email === email).localId;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kuala_Lumpur" }).format(new Date()).replaceAll("-", "");
+  const quota = `http://127.0.0.1:8080/v1/projects/demo-myai/databases/(default)/documents/usage_records/${uid}_${today}`;
+  const readChats = async () => Number((await fetch(quota, { headers: owner }).then(r => r.json())).fields.chats.integerValue);
+  const writeChats = chats => fetch(quota + "?updateMask.fieldPaths=chats",
+    { method: "PATCH", headers: owner, body: JSON.stringify({ fields: { chats: { integerValue: String(chats) } } }) });
+  const waiting = page.getByText(/Waiting for confirmation/);
+  const startingChats = await readChats();
+
+  await check("a new briefing is independent of an answer still being written", async () => {
+    await page.goto(origin + "/chat");
+    await composer.fill("Background question #mock-slow");
+    await composer.press("Enter");
+    await page.getByText(/^\[MOCK\]/).waitFor();
+    await page.getByRole("link", { name: "+ New briefing" }).first().click();
+    await page.waitForURL(url => url.pathname === "/chat");
+    await composer.fill("Independent question");
+    await composer.press("Enter");
+    await page.getByText(/^\[MOCK\].*Independent question/).waitFor({ timeout: 8000 });
+    const current = page.url();
+    await delay(12000); // outlasts the slow answer and two recovery polls
+    assert.equal(page.url(), current);
+    assert.equal(await page.getByText(/^\[MOCK\].*Independent question/).count(), 1);
+  });
+
+  await check("a second tab keeps its text while the first tab's answer is pending", async () => {
+    await page.goto(origin + "/chat");
+    await composer.fill("Shared thread");
+    await composer.press("Enter");
+    await page.getByText(/^\[MOCK\].*Shared thread/).waitFor();
+    const tab = await context.newPage();
+    const tabComposer = tab.locator("#composer");
+    await tab.goto(page.url());
+    await tab.getByText(/^\[MOCK\].*Shared thread/).waitFor();
+    const before = await readChats();
+    await composer.fill("First tab #mock-slow");
+    await composer.press("Enter");
+    await page.getByText(/^\[MOCK\]/).nth(1).waitFor();
+    await tabComposer.fill("Second tab question");
+    await tabComposer.press("Enter");
+    assert.equal(await tabComposer.inputValue(), "Second tab question");
+    await tab.getByText(/Waiting for confirmation/).waitFor({ timeout: 5000 });
+    await tab.getByText(/^\[MOCK\].*First tab/).waitFor({ timeout: 30000 });
+    assert.equal(await tabComposer.inputValue(), "Second tab question", "recovery keeps the unsent text");
+    await tabComposer.press("Enter");
+    await tab.getByText(/^\[MOCK\].*Second tab question/).waitFor({ timeout: 8000 });
+    assert.equal(await readChats(), before + 2);
+    await tab.close();
+  });
+
+  await check("a question rejected before admission can be retried without a stuck pending state", async () => {
+    const before = await readChats();
+    await writeChats(20);
+    await page.goto(origin + "/chat");
+    await composer.fill("Over the limit");
+    await composer.press("Enter");
+    await page.getByText(/reached today.s question limit/).waitFor();
+    await delay(1500);
+    assert.equal(await waiting.count(), 0);
+    await writeChats(before);
+    await button("Try again").click({ timeout: 5000 });
+    await page.getByText(/^\[MOCK\].*Over the limit/).waitFor({ timeout: 8000 });
+    assert.equal(await page.getByRole("main").getByText("Over the limit", { exact: true }).count(), 1);
+    assert.equal(await readChats(), before + 1);
+  });
+
+  await check("a refunded question offers an explicit retry, including after a reload", async () => {
+    const before = await readChats();
+    await page.goto(origin + "/chat");
+    const question = "Refund me #mock-http-429";
+    await composer.fill(question);
+    await composer.press("Enter");
+    await page.waitForURL(/\/chat\/.+/);
+    await button("Try again").waitFor({ timeout: 8000 });
+    await page.reload();
+    await button("Try again").click({ timeout: 8000 });
+    await page.getByRole("alert").filter({ hasText: /\w/ }).first().waitFor();
+    assert.equal(await page.getByRole("main").getByText(question, { exact: true }).count(), 1);
+    assert.equal(await readChats(), before, "neither failed attempt used quota");
+  });
+  assert.deepEqual(failures, []);
   await page.goto(origin + "/settings");
   await button("Sign out").last().click();
   await page.waitForURL(/login/);

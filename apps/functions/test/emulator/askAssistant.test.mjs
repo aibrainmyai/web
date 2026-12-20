@@ -540,3 +540,165 @@ it("a delayed prior-minute reservation cannot reopen the UID rate bucket", async
   await assert.rejects(claim(new Date("2026-01-01T00:00:59Z")), { code: "resource-exhausted" });
   assert.equal((await service.get()).get("held"), 18192000);
 });
+
+// Shared synthetic paid route for the fault-injection cases below. No network, no real price.
+const PAID_FIXTURE = { key: "openai:fixture", provider: "openai", modelId: "fixture",
+  capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+  pricing: { inputPerMTok: 1, outputPerMTok: 1, checkedOn: "fixture", source: "fixture" } };
+async function paidFixture(owner) {
+  const { accept } = await import("../../lib/core/repositories/consent.js");
+  const operations = await import("../../lib/core/repositories/operations.js");
+  const { createAskAssistant } = await import("../../lib/callable/askAssistant.js");
+  await accept(owner, "demo-v1");
+  await admin.doc("plans/free").set({ allowedModels: ["fixture"], dailyLimits: { chats: 5 } });
+  const service = admin.doc("spending/service");
+  await service.set({ enabled: true, held: 0, spent: 0, ceiling: 40000000, maxConcurrent: 1, perMinute: 10 });
+  const route = () => ({ route: { model: PAID_FIXTURE, modelId: "fixture", provider: "openai" } });
+  return {
+    ...operations, service,
+    handler: (...dependencies) => createAskAssistant(route, ...dependencies),
+    ask: async (handler, data = {}, response) => {
+      const { requestId } = await operations.issueRequest(owner);
+      const call = () => handler.run({ auth: { uid: owner }, data: { requestId, question: "fixture", ...data } }, response);
+      return { requestId, call };
+    },
+    chats: async () => (await admin.doc(`usage_records/${owner}_${dayKey()}`).get()).get("chats"),
+  };
+}
+const answering = (onDispatch, pauseMs = 0) => () => ({ async *stream() {
+  onDispatch();
+  yield { type: "text", text: "first " };
+  if (pauseMs) await new Promise(resolve => setTimeout(resolve, pauseMs));
+  yield { type: "text", text: "second " };
+  yield { type: "text", text: "third" };
+  yield { type: "usage", inputTokens: 2, outputTokens: 1 };
+  yield { type: "finish", reason: "stop" };
+} });
+
+it("releases an undispatched turn at once when setup fails, without waiting for the recovery worker", async () => {
+  const owner = "setup-failure";
+  const { ask, handler, service, operation, settle, chats } = await paidFixture(owner);
+  let dispatches = 0;
+  const broken = handler(() => { throw new Error("synthetic adapter construction failure"); });
+  const failed = await ask(broken);
+  await assert.rejects(failed.call());
+  const op = await operation(owner, failed.requestId).get();
+  assert.equal(op.get("state"), "settled");
+  assert.equal(op.get("refunded"), true);
+  assert.equal(await chats(), 0);
+  assert.equal((await service.get()).get("held"), 0);
+  assert.equal((await admin.doc(`users/${owner}/controls/paid`).get()).get("active"), 0);
+  assert.equal((await admin.collection(`users/${owner}/activeThreads`).get()).size, 0);
+  await op.ref.update({ recoverAt: new Date(0) });
+  assert.equal(await settle(operation(owner, failed.requestId)), false, "the worker cannot refund it again");
+  assert.equal(await chats(), 0);
+  // The same thread accepts the next question immediately.
+  const next = await ask(handler(answering(() => dispatches++)), {
+    conversationId: op.get("conversationId"), retryOf: op.get("userMessageId") });
+  assert.equal((await next.call()).answer, "first second third");
+  assert.equal(dispatches, 1);
+  assert.equal((await service.get()).get("spent"), 3000);
+});
+
+it("keeps an answer when only a draft checkpoint fails, and bounds a stalled checkpoint", async () => {
+  const owner = "draft-failure";
+  const { ask, handler, service, chats } = await paidFixture(owner);
+  let dispatches = 0;
+  let drafts = 0;
+  const flaky = handler(answering(() => dispatches++, 5100), undefined, async () => { drafts++; throw new Error("synthetic unavailable"); });
+  const stalled = handler(answering(() => dispatches++, 5100), undefined, () => { drafts++; return new Promise(() => {}); });
+  const started = Date.now();
+  for (const variant of [flaky, stalled]) {
+    const turn = await ask(variant);
+    const outcome = await Promise.race([turn.call(), new Promise(resolve => setTimeout(resolve, 12000, "stalled"))]);
+    assert.equal(outcome.answer, "first second third");
+  }
+  assert.ok(Date.now() - started < 24000);
+  assert.ok(drafts >= 2, "the checkpoint path ran in both variants");
+  assert.equal(dispatches, 2);
+  assert.equal(await chats(), 2);
+  assert.equal((await service.get()).get("held"), 0);
+});
+
+it("stops delivering text once a checkpoint finds the account closed", async () => {
+  const owner = "closed-mid-stream";
+  const { ask, handler, operation, service } = await paidFixture(owner);
+  const { requestDeletion } = await import("../../lib/core/repositories/deletion.js");
+  const sent = [];
+  let dispatches = 0;
+  const closing = handler(() => ({ async *stream() {
+    dispatches++;
+    yield { type: "text", text: "before " };
+    await requestDeletion(owner, Math.floor(Date.now() / 1000));
+    await new Promise(resolve => setTimeout(resolve, 5100));
+    yield { type: "text", text: "after" };
+    yield { type: "finish", reason: "stop" };
+  } }));
+  const turn = await ask(closing, {}, { sendChunk: async chunk => { sent.push(chunk); } });
+  await assert.rejects(turn.call());
+  assert.deepEqual(sent.filter(chunk => chunk.type === "delta").map(chunk => chunk.text), ["before "]);
+  assert.equal(dispatches, 1);
+  const op = await operation(owner, turn.requestId).get();
+  assert.equal(op.get("state"), "dispatching", "the charge stays open for erasure to quarantine");
+  const thread = admin.doc(`users/${owner}/conversations/${op.get("conversationId")}`);
+  assert.equal((await thread.collection("messages").where("role", "==", "assistant").get()).size, 0);
+  assert.ok((await service.get()).get("held") > 0);
+});
+
+it("retries terminal capture after a transient outage without a second provider call", async () => {
+  const owner = "terminal-retry";
+  const { ask, handler, stageOutcome, service, operation, chats } = await paidFixture(owner);
+  let dispatches = 0;
+  let writes = 0;
+  const flaky = handler(answering(() => dispatches++), async (ref, result) => {
+    if (++writes === 1) throw new Error("synthetic unavailable");
+    return stageOutcome(ref, result);
+  });
+  const turn = await ask(flaky);
+  const first = await turn.call();
+  assert.equal(first.answer, "first second third");
+  assert.deepEqual(await turn.call(), first);
+  assert.equal(dispatches, 1);
+  assert.equal(writes, 2);
+  assert.equal(await chats(), 1);
+  assert.equal((await service.get()).get("spent"), 3000);
+  const thread = admin.doc(`users/${owner}/conversations/${first.conversationId}`);
+  assert.equal((await thread.collection("messages").where("role", "==", "assistant").get()).size, 1);
+  assert.equal((await operation(owner, turn.requestId).get()).get("ambiguous"), false);
+});
+
+it("a delayed issuer cannot reopen an exhausted ticket minute", async () => {
+  const owner = "ticket-minute";
+  const { issueRequest } = await paidFixture(owner);
+  const counter = admin.doc(`users/${owner}/controls/tickets`);
+  const ahead = Math.floor(Date.now() / 60000) + 1;
+  await counter.set({ minute: ahead, count: 20 });
+  await assert.rejects(issueRequest(owner), { code: "resource-exhausted" });
+  assert.deepEqual((await counter.get()).data(), { minute: ahead, count: 20 });
+});
+
+it("one sweep erases a multi-page account while another waits on an in-flight call", async () => {
+  const { processDeletions } = await import("../../lib/core/repositories/deletion.js");
+  const queue = admin.collection("account_deletions");
+  const large = "erase-many-pages";
+  const waiting = "erase-in-flight";
+  for (let page = 0; page < 3; page++) {
+    const batch = admin.batch();
+    for (let n = 0; n < 100; n++) batch.set(admin.doc(`usage_records/${large}_${page}_${n}`), { uid: large, chats: 1 });
+    await batch.commit();
+  }
+  const neighbor = admin.doc(`usage_records/${large}-neighbor_1`);
+  await neighbor.set({ uid: large + "-neighbor", chats: 1 });
+  const op = admin.doc(`users/${waiting}/operations/live`);
+  await op.set({ uid: waiting, state: "dispatching", recoverAt: new Date(Date.now() + 200000), day: dayKey(),
+    conversationId: "c", userMessageId: "q", model: { key: "mock:mock", provider: "mock", modelId: "mock", pricing: null } });
+  for (const name of [large, waiting]) await queue.doc(name).set({ state: "queued", nextRun: new Date(0), receipt: name });
+  await processDeletions();
+  assert.equal((await queue.doc(large).get()).get("state"), "complete");
+  assert.equal((await admin.collection("usage_records").where("uid", "==", large).get()).size, 0);
+  assert.equal((await neighbor.get()).exists, true);
+  const held = await queue.doc(waiting).get();
+  assert.equal(held.get("state"), "queued");
+  assert.ok(held.get("nextRun").toMillis() > Date.now(), "an in-flight call is revisited later, not spun on");
+  assert.equal((await op.get()).exists, true);
+});
