@@ -11,8 +11,8 @@ const quickActions = [
 const pillars = [
   { title: "Named assistants", body: "Hang Tuah, Hang Jebat and Hang Lekir greet you, keep the thread, and treat every request as a briefing — not a blank chat box." },
   { title: "Four languages", body: "English, Bahasa Melayu, 中文 and தமிழ், in the same conversation." },
-  { title: "One account everywhere", body: "Start on the web, continue on your phone. Same history, same settings." },
-  { title: "Private by design", body: "Your chats are yours. You choose what MyAI remembers, and can delete it." },
+  { title: "One account everywhere", body: "Sign in from any supported browser. Same history, same settings." },
+  { title: "Private by design", body: "Only your account can open your saved chats. MyAI uses the current conversation and keeps no memory between chats." },
 ];
 
 export default function HomePage() {

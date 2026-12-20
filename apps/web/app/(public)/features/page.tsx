@@ -10,7 +10,7 @@ const features = [
   { title: "Chat", body: "Ask anything and get answers as they are written. Reopen saved conversations." },
   { title: "Write", body: "Ask for help drafting letters and social captions in chat." },
   { title: "Learn", body: "Ask for an explanation at your preferred level." },
-  { title: "Work", body: "Tools for summaries, plans, tables and everyday office tasks." },
+  { title: "Work", body: "Ask for summaries, plans and tables for everyday office tasks." },
   { title: "Templates", body: "Starter prompts so you never face a blank page." },
 ];
 
