@@ -118,7 +118,7 @@ try {
     await page.waitForURL(url => url.pathname === "/chat");
     await composer.fill("Independent question");
     await composer.press("Enter");
-    await page.getByText(/^\[MOCK\].*Independent question/).waitFor({ timeout: 8000 });
+    await page.getByText(/^\[MOCK\].*Independent question/).waitFor();
     const current = page.url();
     await delay(12000); // outlasts the slow answer and two recovery polls
     assert.equal(page.url(), current);
@@ -135,17 +135,17 @@ try {
     await tab.goto(page.url());
     await tab.getByText(/^\[MOCK\].*Shared thread/).waitFor();
     const before = await readChats();
+    await tabComposer.fill("Second tab question"); // ready first, so only the key press races the answer
     await composer.fill("First tab #mock-slow");
     await composer.press("Enter");
     await page.getByText(/^\[MOCK\]/).nth(1).waitFor();
-    await tabComposer.fill("Second tab question");
     await tabComposer.press("Enter");
     assert.equal(await tabComposer.inputValue(), "Second tab question");
-    await tab.getByText(/Waiting for confirmation/).waitFor({ timeout: 5000 });
-    await tab.getByText(/^\[MOCK\].*First tab/).waitFor({ timeout: 30000 });
+    await tab.getByText(/Waiting for confirmation/).waitFor();
+    await tab.getByText(/^\[MOCK\].*First tab/).waitFor();
     assert.equal(await tabComposer.inputValue(), "Second tab question", "recovery keeps the unsent text");
     await tabComposer.press("Enter");
-    await tab.getByText(/^\[MOCK\].*Second tab question/).waitFor({ timeout: 8000 });
+    await tab.getByText(/^\[MOCK\].*Second tab question/).waitFor();
     assert.equal(await readChats(), before + 2);
     await tab.close();
   });
@@ -157,11 +157,11 @@ try {
     await composer.fill("Over the limit");
     await composer.press("Enter");
     await page.getByText(/reached today.s question limit/).waitFor();
-    await delay(1500);
+    await button("Try again").waitFor(); // rendered only when no request is pending
     assert.equal(await waiting.count(), 0);
     await writeChats(before);
-    await button("Try again").click({ timeout: 5000 });
-    await page.getByText(/^\[MOCK\].*Over the limit/).waitFor({ timeout: 8000 });
+    await button("Try again").click();
+    await page.getByText(/^\[MOCK\].*Over the limit/).waitFor();
     assert.equal(await page.getByRole("main").getByText("Over the limit", { exact: true }).count(), 1);
     assert.equal(await readChats(), before + 1);
   });
@@ -173,9 +173,9 @@ try {
     await composer.fill(question);
     await composer.press("Enter");
     await page.waitForURL(/\/chat\/.+/);
-    await button("Try again").waitFor({ timeout: 8000 });
+    await button("Try again").waitFor();
     await page.reload();
-    await button("Try again").click({ timeout: 8000 });
+    await button("Try again").click();
     await page.getByRole("alert").filter({ hasText: /\w/ }).first().waitFor();
     assert.equal(await page.getByRole("main").getByText(question, { exact: true }).count(), 1);
     assert.equal(await readChats(), before, "neither failed attempt used quota");

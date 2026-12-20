@@ -144,6 +144,8 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     const id = findTicket(pendingKey) ?? sessionStorage.getItem(legacyKey);
     setPendingRecovery(Boolean(id));
     if (!id) return;
+    // Explain the blocked composer now. The first status reply can take seconds on a slow connection.
+    setRecoveryMessage("Waiting for confirmation of your previous request.");
     let live = true;
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout>;
@@ -169,7 +171,6 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       }
       setUnusedTicket(status?.state === "issued");
       attempts++;
-      setRecoveryMessage("Waiting for confirmation of your previous request.");
       if (attempts < 12) timer = setTimeout(() => check(requestId), 5000);
       else setRecoveryMessage("Confirmation is still pending. Check again when connected.");
     }
