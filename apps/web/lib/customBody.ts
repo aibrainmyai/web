@@ -8,19 +8,24 @@ import { firebase } from "@/lib/firebase";
  * A custom hologram body built from the user's own photo.
  *
  * The photo stays between the browser and the user's own Storage folder (users/{uid}/hologram/custom).
- * It is never sent to an AI provider: the bust is built here, from a small luminance grid of the
- * photo's centre, with no face detection.
+ * It is never sent to an AI provider: the hologram is built here, as a front-view relief of the photo's
+ * centre square (its own colours, brightness for depth), with no face detection.
  */
 
 export const CUSTOM_MAX_BYTES = 8 * 1024 * 1024;
 export const CUSTOM_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 /** Smallest accepted photo side, in pixels. */
 const MIN_SIDE = 128;
-/** Side of the luminance grid the bust samples. */
-const GRID = 64;
+/** Side of the colour grid kept from the photo; the hologram resamples it to fit its box budget. */
+const GRID = 128;
+/** Pixels darker than this (0..1 luminance) count as background and are dropped. */
+export const BACKGROUND_LUM = 0.09;
 
-/** Luminance of the photo's centre square, normalised to 0..1, row 0 at the top. */
-export type Portrait = { size: number; lum: Float32Array };
+/**
+ * The photo's centre square, row 0 at the top. `rgb` holds the real colours (3 bytes a pixel), `lum` the
+ * luminance 0..1, and `keep` is 1 where the pixel is part of the subject, 0 for near-black background.
+ */
+export type Portrait = { size: number; rgb: Uint8ClampedArray; lum: Float32Array; keep: Uint8Array };
 
 export const customPath = (uid: string) => `users/${uid}/hologram/custom`;
 
@@ -33,7 +38,7 @@ export function checkFile(file: Blob): string | null {
 }
 
 /**
- * Decodes the image and samples its centre square into a luminance grid.
+ * Decodes the image and samples its centre square into a colour grid.
  * Throws an Error with a message for the user when the image cannot make a bust.
  */
 export async function readPortrait(file: Blob): Promise<Portrait> {
@@ -54,29 +59,35 @@ export async function readPortrait(file: Blob): Promise<Portrait> {
     if (!ctx) throw new Error("This browser cannot read images.");
     ctx.drawImage(bitmap, (bitmap.width - crop) / 2, (bitmap.height - crop) / 2, crop, crop, 0, 0, GRID, GRID);
     const px = ctx.getImageData(0, 0, GRID, GRID).data;
-    const raw = new Float32Array(GRID * GRID);
+    const n = GRID * GRID;
+    const rgb = new Uint8ClampedArray(n * 3);
+    const lum = new Float32Array(n);
+    const keep = new Uint8Array(n);
     let sum = 0;
-    for (let i = 0; i < raw.length; i++) {
-      const v = (0.2126 * px[i * 4]! + 0.7152 * px[i * 4 + 1]! + 0.0722 * px[i * 4 + 2]!) / 255;
-      raw[i] = v;
+    let kept = 0;
+    for (let i = 0; i < n; i++) {
+      const r = px[i * 4]!, g = px[i * 4 + 1]!, b = px[i * 4 + 2]!;
+      rgb[i * 3] = r;
+      rgb[i * 3 + 1] = g;
+      rgb[i * 3 + 2] = b;
+      const v = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      lum[i] = v;
       sum += v;
+      // Transparent PNG pixels count as background too.
+      if (v >= BACKGROUND_LUM && px[i * 4 + 3]! > 32) {
+        keep[i] = 1;
+        kept++;
+      }
     }
-    const mean = sum / raw.length;
-    const sorted = Array.from(raw).sort((a, b) => a - b);
-    const lo = sorted[Math.floor(sorted.length * 0.02)]!;
-    const hi = sorted[Math.floor(sorted.length * 0.98)]!;
-    if (mean < 0.08 || hi < 0.2) throw new Error("That image is too dark to make a bust. Try a brighter photo.");
-    if (hi - lo < 0.06) throw new Error("That image has too little detail to make a bust. Try another photo.");
-    const lum = new Float32Array(raw.length);
-    for (let i = 0; i < raw.length; i++) lum[i] = Math.min(1, Math.max(0, (raw[i]! - lo) / (hi - lo)));
-    return { size: GRID, lum };
+    if (sum / n < 0.08 || kept < n * 0.08) throw new Error("That image is too dark to make a bust. Try a brighter photo.");
+    return { size: GRID, rgb, lum, keep };
   } finally {
     bitmap.close();
   }
 }
 
 type State = {
-  /** The stored photo's luminance grid, once loaded; null when the user has no custom body. */
+  /** The stored photo's colour grid, once loaded; null when the user has no custom body. */
   portrait: Portrait | null;
   busy: boolean;
   error: string | null;

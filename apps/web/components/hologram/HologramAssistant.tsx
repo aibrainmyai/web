@@ -36,7 +36,7 @@ type Props = {
   /** The persona's palette: its state colours tint the hologram and the status dot. */
   palette: PersonaPalette;
   onAvatarChange: (id: AvatarId) => void;
-  /** The custom body from the user's photo: its luminance grid once one is stored, and the upload state. */
+  /** The custom body from the user's photo: its colour grid once one is stored, and the upload state. */
   custom: {
     portrait: Portrait | null;
     busy: boolean;
