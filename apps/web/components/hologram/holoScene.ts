@@ -10,13 +10,15 @@ import type { AvatarConfig } from "@/lib/avatars";
  *
  * States drive light colour and behaviour. Colours come from the selected persona's palette
  * (design tokens, setPalette); each state is a shade of that persona's accent:
- *   idle / listening  pale and light tones, breathing, blinking, eye contact
- *   thinking          hue-shifted tone, thoughtful head movement, rings and particles speed up, scan rings
- *   speaking          full accent, lip sync, nodding and hand gestures, floor light waves
+ *   idle              pale tone, a slow breathing shimmer across the bust, blinking
+ *   listening         light tone, rings sweep in toward the head
+ *   thinking          hue-shifted tone, a bright band climbs the bust with a sparse twinkle, scan rings
+ *   speaking          full accent, pulses radiate from the mouth with each word, floor light waves
  *
- * Each avatar loads a photorealistic rigged model when one is present (see lib/avatars.ts). Real models
- * keep their own PBR materials and get only a faint holographic rim and scanlines, so the face stays
- * clear. Without a model, a built-in hologram figure matching the personality is shown.
+ * The built-in figure is a voxel bust: small boxes in an InstancedMesh, sampled from a head-and-shoulders
+ * field, one silhouette per body (lib/avatars.ts). It floats in the beam above the podium. Phones get fewer
+ * boxes, and prefers-reduced-motion holds every pattern still. A rigged .glb model replaces it only when one
+ * is present; none ships today.
  */
 
 export type HoloMode = HoloState;
@@ -380,364 +382,336 @@ export function createHoloScene(
     return m;
   });
 
-  // Built-in hologram figure ---------------------------------------------------------------
-  function buildFigure(avatar: AvatarConfig): Rig {
-    const owned: { dispose: () => void }[] = [];
-    const geo = <T extends THREE.BufferGeometry>(g: T): T => (owned.push(g), g);
-    const mat = (i: number) => {
-      const m = holo(i);
-      owned.push(m);
-      return m;
-    };
+  // Built-in hologram bust -----------------------------------------------------------------
+  // A head-and-shoulders signed distance field, sampled on a grid. Each sample near the surface becomes one
+  // small box in an InstancedMesh. Phones and coarse pointers get a coarser grid, so fewer boxes.
+  const compact = window.matchMedia("(max-width: 640px), (pointer: coarse)").matches;
+  const VOXEL = compact ? 0.026 : 0.018;
+  const BUST_Y = 0.6; // the bust floats in the beam above the podium
+  const BUST_SCALE = 1.35;
+  const NECK_Y = 0.46; // head pivot, in bust space
+  const MOUTH: [number, number, number] = [0, 0.512, 0.088];
+
+  // Per-voxel feature, used for brightness and for lip sync / blinking.
+  const F_SKIN = 0, F_HAIR = 1, F_EYE = 2, F_MOUTH = 3, F_ACCENT = 4, F_CLOTH = 5;
+
+  const VOXEL_VERT = /* glsl */ `
+    attribute vec4 aData;   // feature, seed, height in the bust (0..1), unused
+    attribute vec3 aNormal; // outward field normal at the voxel
+    uniform float uTime;
+    uniform float uMotion;  // 0 with prefers-reduced-motion: every pattern holds still
+    uniform vec4 uW;        // weights of idle, listening, thinking, responding
+    uniform float uMouth;
+    uniform float uLid;
+    uniform float uAssemble;
+    uniform float uVoxel;
+    uniform vec3 uMouthPos;
+    varying float vGlow;
+    varying float vEdgeBoost;
+    varying vec2 vUv;
+    varying vec3 vN;
+    void main() {
+      float feature = aData.x;
+      float seed = aData.y;
+      float h = aData.z;
+      vec3 center = vec3(instanceMatrix[3]);
+      float t = uTime * uMotion;
+
+      // Idle: a slow breathing shimmer.
+      float idle = 0.8 + 0.12 * sin(t * 1.3 + seed * 6.2832);
+      // Listening: rings sweep inward toward the head.
+      float r = length(center.xz) + abs(center.y - 0.56) * 0.6;
+      float listen = 0.7 + 0.55 * pow(0.5 + 0.5 * sin(r * 60.0 + t * 7.0), 3.0);
+      // Thinking: a bright band climbs the bust, with a sparse twinkle.
+      float band = exp(-pow((h - fract(t * 0.45 + 0.35)) * 9.0, 2.0));
+      float twinkle = step(0.94, fract(seed * 97.0 + floor(t * 6.0) * 0.37));
+      float think = 0.55 + 1.2 * band + 0.7 * twinkle;
+      // Responding: pulses radiate from the mouth, stronger as the mouth opens on each word.
+      float dm = distance(center, uMouthPos);
+      float speak = 0.85 + 0.55 * pow(0.5 + 0.5 * sin(dm * 40.0 - t * 11.0), 2.0) + 0.9 * uMouth * exp(-dm * 7.0);
+      float glow = uW.x * idle + uW.y * listen + uW.z * think + uW.w * speak;
+
+      float kind = 1.0;
+      if (feature < 0.5) kind = 1.0;
+      else if (feature < 1.5) kind = 0.62;
+      else if (feature < 2.5) kind = 2.3 * clamp(uLid, 0.08, 1.0);
+      else if (feature < 3.5) kind = 1.3 + 1.8 * uMouth;
+      else if (feature < 4.5) kind = 1.75;
+      else kind = 0.82;
+
+      // Brighter where the surface turns away from the viewer: the hologram's rim.
+      vec3 nv = normalize(normalMatrix * aNormal);
+      float rim = pow(1.0 - abs(nv.z), 2.0);
+      glow *= kind * (0.8 + 0.7 * rim);
+
+      vec3 local = position * uVoxel * 0.78;
+      if (feature > 2.5 && feature < 3.5) local.y *= 1.0 + uMouth * 1.8 * uMotion;
+      float push = uW.w * 0.005 * uMouth + uW.z * 0.002 * sin(t * 23.0 + seed * 50.0);
+
+      // On a body change the boxes drift in from a loose cloud and grow to size.
+      float a = clamp(uAssemble * 1.7 - seed * 0.7, 0.0, 1.0);
+      a = a * a * (3.0 - 2.0 * a);
+      vec3 from = center + aNormal * 0.3 + vec3(0.0, (seed - 0.5) * 0.35, 0.0);
+      vec3 pos = mix(from, center + aNormal * push, a) + local * a;
+
+      vGlow = glow * (0.2 + 0.8 * a);
+      vEdgeBoost = 0.9 + 0.5 * uW.z * band;
+      vUv = uv;
+      vN = normalize(normalMatrix * normal);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+    }
+  `;
+
+  const VOXEL_FRAG = /* glsl */ `
+    uniform vec3 uColor;
+    varying float vGlow;
+    varying float vEdgeBoost;
+    varying vec2 vUv;
+    varying vec3 vN;
+    void main() {
+      vec2 e = abs(vUv - 0.5);
+      float edge = smoothstep(0.34, 0.5, max(e.x, e.y));
+      float face = 0.55 + 0.45 * abs(vN.z);
+      vec3 col = uColor * vGlow * (face * 0.5 + edge * vEdgeBoost);
+      gl_FragColor = vec4(col, clamp(vGlow * (0.3 + edge * 0.55), 0.0, 1.0));
+    }
+  `;
+
+  const len3 = (x: number, y: number, z: number) => Math.sqrt(x * x + y * y + z * z);
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+  /** Ellipsoid distance (bound, good enough near the surface). */
+  const ell = (x: number, y: number, z: number, c: readonly number[], r: readonly number[]) => {
+    const px = (x - c[0]!) / r[0]!, py = (y - c[1]!) / r[1]!, pz = (z - c[2]!) / r[2]!;
+    const k0 = len3(px, py, pz);
+    const k1 = len3(px / r[0]!, py / r[1]!, pz / r[2]!);
+    return k1 === 0 ? -Math.min(r[0]!, r[1]!, r[2]!) : (k0 * (k0 - 1)) / k1;
+  };
+  const capsule = (x: number, y: number, z: number, a: readonly number[], b: readonly number[], rad: number) => {
+    const pax = x - a[0]!, pay = y - a[1]!, paz = z - a[2]!;
+    const bax = b[0]! - a[0]!, bay = b[1]! - a[1]!, baz = b[2]! - a[2]!;
+    const hh = clamp01((pax * bax + pay * bay + paz * baz) / (bax * bax + bay * bay + baz * baz));
+    return len3(pax - bax * hh, pay - bay * hh, paz - baz * hh) - rad;
+  };
+  const box = (x: number, y: number, z: number, c: readonly number[], hb: readonly number[]) => {
+    const qx = Math.abs(x - c[0]!) - hb[0]!, qy = Math.abs(y - c[1]!) - hb[1]!, qz = Math.abs(z - c[2]!) - hb[2]!;
+    return len3(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qy, qz), 0);
+  };
+  const smin = (a: number, b: number, k: number) => {
+    const hh = clamp01(0.5 + (0.5 * (b - a)) / k);
+    return b + (a - b) * hh - k * hh * (1 - hh);
+  };
+
+  type Sample = { d: number; part: "head" | "body" | "hair" | "cap" | "brim" };
+
+  /**
+   * The four silhouettes. Female bodies have a hair mass (a shoulder-length bob for Business, a high ponytail for
+   * Casual); male bodies have none. Business: square shoulders, lapels (and a tie for Male). Casual: rounded
+   * shoulders, a hood at the neck (Female) or a crew neck and a backwards cap (Male).
+   */
+  function bustField(avatar: AvatarConfig) {
     const male = avatar.gender === "male";
-    const funky = avatar.style === "funky";
-    const H = male ? 1.06 : 1; // overall height factor
+    const casual = avatar.style === "funky";
+    const headC = [0, 0.57, 0];
+    const headR = male ? [0.095, 0.12, 0.106] : [0.088, 0.113, 0.1];
+    const jawC = [0, 0.505, 0.012];
+    const jawR = male ? [0.072, 0.06, 0.08] : [0.062, 0.055, 0.072];
+    const neckR = male ? 0.05 : 0.04;
+    const torsoR = male ? [0.25, 0.26, 0.125] : [0.215, 0.25, 0.115];
+    const shX = (male ? 0.2 : 0.165) - (casual ? 0.01 : 0);
+    const shY = casual ? 0.262 : 0.285; // Business shoulders sit higher and squarer
+    const shR = (male ? 0.068 : 0.058) + (casual ? 0.008 : 0);
+    const trapR = male ? 0.042 : 0.035;
+    const faceCut = [0, 0.53, 0.07];
+    const faceCutR = [0.076, 0.11, 0.09];
+
+    return (x: number, y: number, z: number): Sample => {
+      const head = smin(
+        smin(ell(x, y, z, headC, headR), ell(x, y, z, jawC, jawR), 0.03),
+        ell(x, y, z, [0, 0.553, 0.092], [0.014, 0.026, 0.02]),
+        0.01,
+      );
+      const neck = capsule(x, y, z, [0, 0.34, -0.005], [0, 0.5, -0.01], neckR);
+      let body = ell(x, y, z, [0, 0.1, 0], torsoR);
+      for (const side of [-1, 1]) {
+        body = smin(body, len3(x - side * shX, y - shY, z) - shR, casual ? 0.05 : 0.03);
+        // The slope from the neck down to each shoulder.
+        body = smin(body, capsule(x, y, z, [side * 0.035, 0.4, -0.015], [side * shX * 0.9, shY + 0.02, -0.005], trapR), 0.04);
+      }
+      if (!male && casual) {
+        // A hood bunched round the neck, lower at the front.
+        const yy = y - 0.365 + z * 0.35;
+        const hood = len3(Math.sqrt(x * x + (z + 0.02) * (z + 0.02)) - 0.105, yy, 0) - 0.032;
+        body = smin(body, hood, 0.02);
+      }
+      body = smin(body, neck, 0.04);
+      // The bust ends in a shallow arc across the chest.
+      const cut = (0.12 * x * x) / 0.09 - y;
+      body = Math.max(body, cut);
+      const skin = Math.min(head, Math.max(neck, cut));
+
+      let hair = Infinity;
+      if (!male && !casual) {
+        hair = smin(ell(x, y, z, [0, 0.585, -0.012], [0.097, 0.126, 0.112]), ell(x, y, z, [0, 0.46, -0.035], [0.122, 0.15, 0.095]), 0.03);
+        hair = Math.max(hair, -ell(x, y, z, faceCut, faceCutR));
+        hair = Math.max(hair, -Math.max(-z, y - 0.5)); // nothing in front of the throat
+        hair = Math.max(hair, 0.34 - y); // the bob ends at the shoulders
+      } else if (!male && casual) {
+        let cap = ell(x, y, z, [0, 0.59, -0.01], [0.093, 0.12, 0.107]);
+        cap = Math.max(cap, -ell(x, y, z, faceCut, faceCutR));
+        cap = Math.max(cap, 0.53 - y);
+        const bun = len3(x, y - 0.69, z + 0.075) - 0.045;
+        const tail = capsule(x, y, z, [0, 0.67, -0.11], [0, 0.47, -0.15], 0.032);
+        hair = smin(smin(cap, bun, 0.02), tail, 0.02);
+      }
+
+      let capDome = Infinity, brim = Infinity;
+      if (male && casual) {
+        capDome = Math.max(ell(x, y, z, [0, 0.6, 0], [0.099, 0.1, 0.111]), 0.6 - y);
+        brim = box(x, y, z, [0, 0.606, -0.15], [0.06, 0.007, 0.05]);
+      }
+
+      let best: Sample = { d: Math.min(skin, body), part: skin <= body ? "head" : "body" };
+      if (hair < best.d) best = { d: hair, part: "hair" };
+      if (capDome < best.d) best = { d: capDome, part: "cap" };
+      if (brim < best.d) best = { d: brim, part: "brim" };
+      // Skin wins over cloth only where the two meet, so the neck reads as skin.
+      if (best.part === "body" && y > 0.36 && Math.hypot(x, z) < neckR + 0.012) best = { d: best.d, part: "head" };
+      return best;
+    };
+  }
+
+  function featureOf(avatar: AvatarConfig, p: Sample["part"], x: number, y: number, z: number): number {
+    const male = avatar.gender === "male";
+    const casual = avatar.style === "funky";
+    if (p === "hair") return F_HAIR;
+    if (p === "brim") return F_ACCENT;
+    if (p === "cap") return F_CLOTH;
+    if (p === "head") {
+      const eyeR = Math.max(0.016, VOXEL * 0.75);
+      if (z > 0.055 && Math.hypot(Math.abs(x) - 0.033, y - 0.582) < eyeR) return F_EYE;
+      if (z > 0.05 && Math.abs(x) < Math.max(0.026, VOXEL) && Math.abs(y - MOUTH[1]) < Math.max(0.011, VOXEL * 0.6)) return F_MOUTH;
+      return F_SKIN;
+    }
+    // Clothing trims.
+    const rn = Math.hypot(x, z);
+    if (!casual) {
+      if (y > 0.32 && y < 0.4 && rn < 0.085 && z > -0.02) return F_ACCENT; // collar
+      const lapel = Math.abs(Math.abs(x) - ((male ? 0.03 : 0.022) + (0.34 - y) * 0.35));
+      if (z > 0.04 && y > 0.12 && y < 0.34 && lapel < VOXEL * 0.6) return F_ACCENT;
+      if (male && z > 0.05 && Math.abs(x) < Math.max(0.016, VOXEL * 0.55) && y > 0.1 && y < 0.34) return F_ACCENT; // tie
+    } else if (male) {
+      if (y > 0.325 && rn < 0.09) return F_ACCENT; // crew neck
+    } else if (z > 0.05 && y > 0.2 && y < 0.33 && Math.abs(Math.abs(x) - 0.035) < VOXEL * 0.55) {
+      return F_ACCENT; // hood drawstrings
+    }
+    return F_CLOTH;
+  }
+
+  function buildFigure(avatar: AvatarConfig): Rig {
+    const field = bustField(avatar);
+    const owned: { dispose: () => void }[] = [];
+    type Vox = { x: number; y: number; z: number; f: number; n: [number, number, number]; seed: number };
+    const headVox: Vox[] = [];
+    const bodyVox: Vox[] = [];
+    const s = VOXEL;
+    const shell = s * 1.15;
+    const e = s * 0.35;
+    // Deterministic per-voxel seed, so a body looks the same every time it is chosen.
+    let rnd = 0x9e3779b9;
+    const rand = () => ((rnd = (Math.imul(rnd ^ (rnd >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0) / 4294967296);
+    for (let x = -Math.round(0.34 / s) * s; x <= 0.34 + 1e-6; x += s) {
+      for (let y = s / 2; y <= 0.8; y += s) {
+        for (let z = -Math.round(0.24 / s) * s; z <= 0.2 + 1e-6; z += s) {
+          const smp = field(x, y, z);
+          if (smp.d > 0 || smp.d < -shell) continue;
+          const gx = field(x + e, y, z).d - field(x - e, y, z).d;
+          const gy = field(x, y + e, z).d - field(x, y - e, z).d;
+          const gz = field(x, y, z + e).d - field(x, y, z - e).d;
+          const gl = len3(gx, gy, gz) || 1;
+          const v: Vox = { x, y, z, f: featureOf(avatar, smp.part, x, y, z), n: [gx / gl, gy / gl, gz / gl], seed: rand() };
+          (smp.part !== "body" && (y > NECK_Y || smp.part !== "head") ? headVox : bodyVox).push(v);
+        }
+      }
+    }
+
+    const uniforms = (mouth: [number, number, number]) => ({
+      uColor,
+      uTime,
+      uMotion: { value: reduceMotion ? 0 : 1 },
+      uW: shared.uW,
+      uMouth: shared.uMouth,
+      uLid: shared.uLid,
+      uAssemble: shared.uAssemble,
+      uVoxel: { value: s },
+      uMouthPos: { value: new THREE.Vector3(...mouth) },
+    });
+    const shared = {
+      uW: { value: new THREE.Vector4(1, 0, 0, 0) },
+      uMouth: { value: 0 },
+      uLid: { value: 1 },
+      uAssemble: { value: reduceMotion ? 1 : 0 },
+    };
+
+    const makeMesh = (list: Vox[], originY: number, mouth: [number, number, number]) => {
+      const g = new THREE.BoxGeometry(1, 1, 1);
+      const data = new Float32Array(list.length * 4);
+      const normals = new Float32Array(list.length * 3);
+      const m = new THREE.ShaderMaterial({
+        vertexShader: VOXEL_VERT,
+        fragmentShader: VOXEL_FRAG,
+        uniforms: uniforms(mouth),
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const mesh = new THREE.InstancedMesh(g, m, list.length);
+      const mtx = new THREE.Matrix4();
+      list.forEach((v, i) => {
+        mtx.makeTranslation(v.x, v.y - originY, v.z);
+        mesh.setMatrixAt(i, mtx);
+        data.set([v.f, v.seed, v.y / 0.8, 0], i * 4);
+        normals.set(v.n, i * 3);
+      });
+      g.setAttribute("aData", new THREE.InstancedBufferAttribute(data, 4));
+      g.setAttribute("aNormal", new THREE.InstancedBufferAttribute(normals, 3));
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.frustumCulled = false;
+      owned.push(g, m);
+      return mesh;
+    };
 
     const root = new THREE.Group();
-    root.position.y = 0.075;
-    const body = mat(0.9);
-    const skin = mat(1.0);
-    const hairMat = mat(0.7);
-    const bright = mat(2.0);
-
-    const lathe = (pts: [number, number][]) =>
-      geo(new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y * H)), 64));
-
+    root.position.y = BUST_Y;
+    root.scale.setScalar(BUST_SCALE);
+    root.userData.voxels = headVox.length + bodyVox.length;
     const torso = new THREE.Group();
     root.add(torso);
-    const occluder = new THREE.MeshBasicMaterial({ colorWrite: false });
-    owned.push(occluder);
-    const addSolid = (mesh: THREE.Mesh, parent: THREE.Object3D, shrink = 0.9, shrinkY = 1) => {
-      parent.add(mesh);
-      // Depth-only inner shell hides features on the far side of the figure.
-      const mask = new THREE.Mesh(mesh.geometry, occluder);
-      mask.position.copy(mesh.position);
-      mask.rotation.copy(mesh.rotation);
-      // Shrink sideways only: scaling y would slide the shell along the body and poke through the waist.
-      mask.scale.set(mesh.scale.x * shrink, mesh.scale.y * shrinkY, mesh.scale.z * shrink);
-      mask.renderOrder = -1;
-      parent.add(mask);
-    };
-
-    // Upper body.
-    const upper = male
-      ? lathe([
-          [0, 0.86],
-          [0.165, 0.86],
-          [0.17, 1.0],
-          [0.172, 1.12],
-          [0.188, 1.25],
-          [0.2, 1.33],
-          [0.17, 1.39],
-          [0.07, 1.43],
-          [0, 1.43],
-        ])
-      : lathe([
-          [0, 0.9],
-          [0.17, 0.9],
-          [0.158, 0.98],
-          [0.118, 1.08],
-          [0.122, 1.16],
-          [0.148, 1.25],
-          [0.15, 1.3],
-          [0.14, 1.36],
-          [0.1, 1.405],
-          [0.048, 1.43],
-          [0, 1.43],
-        ]);
-    const upperMesh = new THREE.Mesh(upper, body);
-    upperMesh.scale.z = 0.7;
-    addSolid(upperMesh, torso);
-
-    // Lower body: gown, skirt + legs, or trousers.
-    const legGeo = geo(new THREE.CapsuleGeometry(male ? 0.062 : 0.046, (male ? 0.78 : 0.56) * H, 6, 16));
-    const shoeGeo = geo(new THREE.BoxGeometry(male ? 0.09 : 0.07, 0.05, male ? 0.2 : 0.17));
-    const addLegs = (topY: number) => {
-      for (const side of [-1, 1]) {
-        const leg = new THREE.Mesh(legGeo, body);
-        const len = (male ? 0.78 : 0.56) * H;
-        leg.position.set(side * (male ? 0.085 : 0.062), 0.06 + len / 2, 0);
-        addSolid(leg, torso, 0.85, 0.97);
-        const shoe = new THREE.Mesh(shoeGeo, funky ? bright : body);
-        shoe.position.set(side * (male ? 0.085 : 0.062), 0.025, 0.04);
-        torso.add(shoe);
-      }
-      void topY;
-    };
-    if (!male && !funky) {
-      const gown = new THREE.Mesh(
-        lathe([
-          [0, 0],
-          [0.27, 0],
-          [0.24, 0.12],
-          [0.19, 0.42],
-          [0.165, 0.7],
-          [0.17, 0.9],
-          [0, 0.9],
-        ]),
-        body,
-      );
-      gown.scale.z = 0.72;
-      addSolid(gown, torso);
-      const hem = new THREE.Mesh(geo(new THREE.TorusGeometry(0.255, 0.004, 8, 96)), bright);
-      hem.rotation.x = Math.PI / 2;
-      hem.position.y = 0.05;
-      hem.scale.y = 0.72;
-      torso.add(hem);
-    } else if (!male && funky) {
-      const skirt = new THREE.Mesh(
-        lathe([
-          [0, 0.62],
-          [0.22, 0.62],
-          [0.19, 0.76],
-          [0.17, 0.9],
-          [0, 0.9],
-        ]),
-        body,
-      );
-      skirt.scale.z = 0.75;
-      addSolid(skirt, torso);
-      addLegs(0.62);
-      // Cropped jacket hem and a bold stripe.
-      const crop = new THREE.Mesh(geo(new THREE.TorusGeometry(0.135, 0.006, 8, 64)), bright);
-      crop.rotation.x = Math.PI / 2;
-      crop.position.y = 1.15;
-      crop.scale.y = 0.7;
-      torso.add(crop);
-    } else {
-      addLegs(0.9);
-      const beltR = new THREE.Mesh(geo(new THREE.TorusGeometry(0.166, 0.006, 8, 64)), bright);
-      beltR.rotation.x = Math.PI / 2;
-      beltR.position.y = 0.9 * H;
-      beltR.scale.y = 0.7;
-      torso.add(beltR);
-    }
-
-    // Outfit details.
-    const frontZ = (male ? 0.19 : 0.148) * 0.7;
-    if (!funky) {
-      const collar = new THREE.Mesh(geo(new THREE.TorusGeometry(male ? 0.068 : 0.058, 0.008, 8, 48)), bright);
-      collar.rotation.x = Math.PI / 2;
-      collar.position.y = 1.43 * H;
-      collar.scale.y = 0.8;
-      torso.add(collar);
-      if (male) {
-        const tie = new THREE.Mesh(geo(new THREE.BoxGeometry(0.03, 0.3, 0.006)), bright);
-        tie.position.set(0, 1.27 * H, frontZ + 0.004);
-        torso.add(tie);
-        for (const side of [-1, 1]) {
-          const lapel = new THREE.Mesh(geo(new THREE.BoxGeometry(0.008, 0.26, 0.006)), bright);
-          lapel.position.set(side * 0.055, 1.28 * H, frontZ);
-          lapel.rotation.z = side * 0.32;
-          torso.add(lapel);
-        }
-      } else {
-        const belt = new THREE.Mesh(geo(new THREE.TorusGeometry(0.12, 0.006, 8, 64)), bright);
-        belt.rotation.x = Math.PI / 2;
-        belt.position.y = 1.08;
-        belt.scale.y = 0.72;
-        torso.add(belt);
-        const seam = new THREE.Mesh(geo(new THREE.BoxGeometry(0.006, 1.0, 0.004)), bright);
-        seam.position.set(0, 0.58, 0.134);
-        seam.rotation.x = -0.04;
-        torso.add(seam);
-      }
-    } else {
-      // Streetwear: hood or chain, zip line.
-      if (male) {
-        const hood = new THREE.Mesh(geo(new THREE.TorusGeometry(0.1, 0.03, 10, 32)), body);
-        hood.rotation.x = Math.PI / 2 - 0.3;
-        hood.position.set(0, 1.42 * H, -0.04);
-        torso.add(hood);
-      } else {
-        const chain = new THREE.Mesh(geo(new THREE.TorusGeometry(0.05, 0.003, 6, 32)), bright);
-        chain.rotation.x = Math.PI / 2 + 0.6;
-        chain.position.set(0, 1.39, 0.05);
-        torso.add(chain);
-      }
-      const zip = new THREE.Mesh(geo(new THREE.BoxGeometry(0.006, 0.42 * H, 0.004)), bright);
-      zip.position.set(0.02, (male ? 1.15 : 1.25) * H, frontZ + 0.002);
-      torso.add(zip);
-    }
-
-    // Neck and head.
-    const shoulderY = (male ? 1.37 : 1.37) * H;
-    const neck = new THREE.Mesh(geo(new THREE.CylinderGeometry(male ? 0.045 : 0.036, male ? 0.05 : 0.042, 0.11, 24)), skin);
-    neck.position.y = 1.47 * H;
-    torso.add(neck);
-
+    torso.add(makeMesh(bodyVox, 0, MOUTH));
     const head = new THREE.Group();
-    head.position.y = 1.52 * H;
+    head.position.y = NECK_Y;
     torso.add(head);
-    const face = new THREE.Mesh(geo(new THREE.SphereGeometry(0.1, 48, 32)), skin);
-    face.position.y = 0.085;
-    face.scale.set(male ? 0.86 : 0.82, 1.08, 0.92);
-    addSolid(face, head, 0.85, 0.94);
-    const jaw = new THREE.Mesh(geo(new THREE.SphereGeometry(0.07, 32, 16)), skin);
-    jaw.position.set(0, 0.035, 0.018);
-    jaw.scale.set(male ? 1.02 : 0.9, male ? 0.9 : 0.85, 0.95);
-    head.add(jaw);
-    const nose = new THREE.Mesh(geo(new THREE.ConeGeometry(0.011, 0.03, 12)), skin);
-    nose.position.set(0, 0.075, 0.093);
-    nose.rotation.x = 0.35;
-    head.add(nose);
+    head.add(makeMesh(headVox, NECK_Y, [MOUTH[0], MOUTH[1] - NECK_Y, MOUTH[2]]));
 
-    const eyes: THREE.Mesh[] = [];
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(geo(new THREE.SphereGeometry(0.0105, 16, 12)), bright);
-      eye.position.set(side * 0.032, 0.098, 0.081);
-      eye.scale.set(1.35, 0.75, 0.5);
-      head.add(eye);
-      eyes.push(eye);
-      const brow = new THREE.Mesh(geo(new THREE.BoxGeometry(0.03, male ? 0.005 : 0.0035, 0.004)), hairMat);
-      brow.position.set(side * 0.033, 0.119, 0.084);
-      brow.rotation.z = side * (male ? -0.04 : -0.12);
-      head.add(brow);
-    }
-    const mouth = new THREE.Mesh(geo(new THREE.SphereGeometry(0.014, 24, 12)), bright);
-    mouth.position.set(0, 0.04, 0.084);
-    mouth.scale.set(1.5, 0.15, 0.4);
-    head.add(mouth);
-    const smile = new THREE.Mesh(geo(new THREE.TorusGeometry(0.02, 0.0018, 6, 24, Math.PI * 0.6)), bright);
-    smile.position.set(0, 0.06, 0.083);
-    smile.rotation.z = Math.PI * 1.2;
-    head.add(smile);
-
-    // Hair.
-    const capGeo = (len: number) => geo(new THREE.SphereGeometry(0.108, 48, 24, 0, Math.PI * 2, 0, Math.PI * len));
-    if (!male) {
-      const cap = new THREE.Mesh(capGeo(0.55), hairMat);
-      cap.position.set(0, 0.093, -0.006);
-      cap.scale.set(0.9, 1.08, 1.0);
-      cap.rotation.x = -0.22;
-      head.add(cap);
-      if (!funky) {
-        const back = new THREE.Mesh(
-          geo(new THREE.CylinderGeometry(0.094, 0.15, 0.52, 40, 6, true, Math.PI * 0.62, Math.PI * 0.76)),
-          hairMat,
-        );
-        back.position.set(0, -0.15, -0.035);
-        head.add(back);
-        for (const side of [-1, 1]) {
-          const strand = new THREE.Mesh(geo(new THREE.CapsuleGeometry(0.018, 0.3, 4, 12)), hairMat);
-          strand.position.set(side * 0.085, -0.06, 0.02);
-          strand.rotation.z = side * 0.08;
-          head.add(strand);
-        }
-      } else {
-        // High ponytail and a side-swept fringe.
-        const tie = new THREE.Mesh(geo(new THREE.TorusGeometry(0.018, 0.005, 6, 16)), bright);
-        tie.position.set(0, 0.19, -0.07);
-        tie.rotation.x = 0.9;
-        head.add(tie);
-        const tail = new THREE.Mesh(geo(new THREE.CapsuleGeometry(0.028, 0.26, 4, 12)), hairMat);
-        tail.position.set(0, 0.08, -0.13);
-        tail.rotation.x = -0.35;
-        head.add(tail);
-        const fringe = new THREE.Mesh(geo(new THREE.CapsuleGeometry(0.02, 0.09, 4, 12)), hairMat);
-        fringe.position.set(0.045, 0.15, 0.07);
-        fringe.rotation.z = 1.1;
-        head.add(fringe);
-      }
-    } else if (!funky) {
-      const cap = new THREE.Mesh(capGeo(0.42), hairMat);
-      cap.position.set(0, 0.1, -0.01);
-      cap.scale.set(0.94, 1.0, 1.0);
-      cap.rotation.x = -0.3;
-      head.add(cap);
-    } else {
-      // Cap worn backwards over short hair.
-      const crown = new THREE.Mesh(
-        geo(new THREE.SphereGeometry(0.112, 40, 20, 0, Math.PI * 2, 0, Math.PI * 0.45)),
-        body,
-      );
-      crown.position.set(0, 0.105, 0);
-      crown.scale.set(0.92, 0.95, 1.0);
-      head.add(crown);
-      const brim = new THREE.Mesh(geo(new THREE.CylinderGeometry(0.07, 0.07, 0.006, 32, 1, false, 0, Math.PI)), bright);
-      brim.position.set(0, 0.15, -0.09);
-      brim.rotation.y = Math.PI / 2;
-      brim.scale.set(1, 1, 0.6);
-      head.add(brim);
-    }
-
-    // Arms.
-    type Arm = { shoulder: THREE.Group; elbow: THREE.Group };
-    const sx = male ? 0.205 : 0.165;
-    const makeArm = (side: 1 | -1): Arm => {
-      const shoulder = new THREE.Group();
-      shoulder.position.set(side * sx, shoulderY, 0);
-      torso.add(shoulder);
-      const plate = new THREE.Mesh(geo(new THREE.SphereGeometry(male ? 0.06 : 0.05, 20, 12)), body);
-      plate.scale.set(1, 0.8, 0.9);
-      shoulder.add(plate);
-      const upperArm = new THREE.Mesh(geo(new THREE.CapsuleGeometry(male ? 0.042 : 0.034, 0.22 * H, 6, 16)), body);
-      upperArm.position.y = -0.14 * H;
-      shoulder.add(upperArm);
-      const elbow = new THREE.Group();
-      elbow.position.y = -0.28 * H;
-      shoulder.add(elbow);
-      const fore = new THREE.Mesh(geo(new THREE.CapsuleGeometry(male ? 0.035 : 0.028, 0.2 * H, 6, 16)), body);
-      fore.position.y = -0.125 * H;
-      elbow.add(fore);
-      const cuff = new THREE.Mesh(geo(new THREE.TorusGeometry(male ? 0.037 : 0.03, 0.004, 6, 24)), bright);
-      cuff.rotation.x = Math.PI / 2;
-      cuff.position.y = -0.22 * H;
-      elbow.add(cuff);
-      const hand = new THREE.Mesh(geo(new THREE.SphereGeometry(male ? 0.038 : 0.033, 20, 12)), skin);
-      hand.position.y = -0.27 * H;
-      hand.scale.set(0.75, 1.25, 0.45);
-      elbow.add(hand);
-      return { shoulder, elbow };
-    };
-    const armL = makeArm(-1);
-    const armR = makeArm(1);
-
-    function poseArm(arm: Arm, side: 1 | -1, s: FrameState) {
-      const { t, dt, mode } = s;
-      let rx = -0.1, rz = side * 0.12, ry = 0, ex = -0.25;
-      if (mode === "thinking" && side === 1) {
-        rx = -1.05;
-        rz = 0.42;
-        ry = -0.35;
-        ex = -2.05;
-      } else if (mode === "thinking") {
-        rx = -0.45;
-        rz = -0.1;
-        ry = 0.5;
-        ex = -1.3;
-      } else if (mode === "speaking") {
-        const phase = side === 1 ? 0 : 1.7;
-        rx = -0.42 - 0.16 * Math.sin(t * 2.1 + phase);
-        rz = side * (0.3 + 0.08 * Math.sin(t * 1.6 + phase));
-        ex = -0.9 - 0.28 * Math.sin(t * 2.7 + phase);
-        ry = side * -0.2;
-      } else if (mode === "listening") {
-        rx = -0.18;
-        ex = -0.45;
-      }
-      arm.shoulder.rotation.x = ease(arm.shoulder.rotation.x, rx, 5, dt);
-      arm.shoulder.rotation.z = ease(arm.shoulder.rotation.z, rz, 5, dt);
-      arm.shoulder.rotation.y = ease(arm.shoulder.rotation.y, ry, 5, dt);
-      arm.elbow.rotation.x = ease(arm.elbow.rotation.x, ex, 6, dt);
-    }
+    const weights = [1, 0, 0, 0];
+    const order: HoloMode[] = ["idle", "listening", "thinking", "speaking"];
 
     return {
       root,
-      update(s) {
-        head.rotation.x = ease(head.rotation.x, s.hx, 5, s.dt);
-        head.rotation.z = ease(head.rotation.z, s.hz, 4, s.dt);
-        head.rotation.y = ease(head.rotation.y, s.yaw, 4, s.dt);
-        torso.rotation.y = ease(torso.rotation.y, s.yaw * 0.2, 2, s.dt);
-        const breathe = Math.sin(s.t * 1.6);
-        torso.scale.set(1 + breathe * 0.005, 1 + breathe * 0.003, 1 + breathe * 0.008);
-        root.position.y = 0.075 + Math.sin(s.t * 0.9) * 0.006;
-        poseArm(armL, -1, s);
-        poseArm(armR, 1, s);
-        mouth.scale.y = 0.15 + s.mouthOpen * 1.1;
-        mouth.scale.x = 1.5 - s.mouthOpen * 0.35;
-        smile.scale.setScalar(ease(smile.scale.x, s.smiling ? 1.15 : 0.85, 4, s.dt));
-        for (const e of eyes) e.scale.y = 0.75 * Math.max(0.08, Math.min(1, s.lid));
+      update(st) {
+        // With reduced motion the head holds still; the state still shows through the glow.
+        const motion = reduceMotion ? 0 : 1;
+        head.rotation.x = ease(head.rotation.x, st.hx * motion, 5, st.dt);
+        head.rotation.z = ease(head.rotation.z, st.hz * motion, 4, st.dt);
+        head.rotation.y = ease(head.rotation.y, st.yaw, 4, st.dt);
+        torso.rotation.y = ease(torso.rotation.y, st.yaw * 0.2, 2, st.dt);
+        const breathe = Math.sin(st.t * 1.6) * motion;
+        torso.scale.set(1 + breathe * 0.006, 1 + breathe * 0.004, 1 + breathe * 0.008);
+        root.position.y = BUST_Y + Math.sin(st.t * 0.9) * 0.018 * motion;
+        order.forEach((m, i) => (weights[i] = ease(weights[i]!, m === st.mode ? 1 : 0, 4, st.dt)));
+        shared.uW.value.set(weights[0]!, weights[1]!, weights[2]!, weights[3]!);
+        shared.uMouth.value = st.mouthOpen;
+        shared.uLid.value = st.lid;
+        shared.uAssemble.value = Math.min(1, shared.uAssemble.value + st.dt / 0.8);
       },
       dispose() {
         for (const d of owned) d.dispose();
@@ -914,6 +888,9 @@ export function createHoloScene(
   function setAvatar(avatar: AvatarConfig) {
     const token = ++loadToken;
     mount(buildFigure(avatar));
+    // Read-only markers for tests and debugging: which body is drawn and from how many boxes.
+    renderer.domElement.dataset.avatar = avatar.id;
+    renderer.domElement.dataset.voxels = String(rig?.root.userData.voxels ?? 0);
     onAvatarStatus?.({ id: avatar.id, kind: "builtin" });
     fetch(avatar.modelUrl, { method: "HEAD" })
       .then((r) => {
