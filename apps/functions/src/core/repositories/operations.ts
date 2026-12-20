@@ -21,9 +21,11 @@ export async function issueRequest(uid: string) {
     const counter = db.doc(`users/${uid}/controls/tickets`);
     const last = await tx.get(counter);
     const minute = Math.floor(now / 60000);
-    const count = last.get("minute") === minute ? last.get("count") : 0;
+    // An instance with a slower clock must not reopen a minute another instance already filled.
+    const bucket = Math.max(last.get("minute") ?? 0, minute);
+    const count = last.get("minute") === bucket ? last.get("count") : 0;
     if (count >= 20) throw new HttpsError("resource-exhausted", "Please wait before sending again.");
-    tx.set(counter, { minute, count: count + 1 });
+    tx.set(counter, { minute: bucket, count: count + 1 });
     const expiresAt = Timestamp.fromMillis(now + 86400000);
     tx.create(ref, { state: "issued", expiresAt, purgeAt: expiresAt });
   });
@@ -140,8 +142,12 @@ export async function stageOutcome(ref: DocumentReference, result: Outcome) {
   });
 }
 
+// The admitting handler calls this when setup fails before its dispatch claim. The transaction only acts on
+// a reserved turn, so a claim that did commit keeps its hold and goes through normal recovery.
+export const releaseUnused = (ref: DocumentReference) => settle(ref, undefined, true);
+
 // Only the dispatch claim can transition to settled. No provider activity in this transaction.
-export async function settle(ref: DocumentReference, outcome?: Outcome) {
+export async function settle(ref: DocumentReference, outcome?: Outcome, abandonUnused = false) {
   return db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     const unused = snap.get("state") === "reserved";
@@ -150,7 +156,7 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
     const { uid, day, model, userMessageId, conversationId, answerId, persona } = snap.data()!;
     const deleting = (await tx.get(deletion(uid))).exists;
     if (deleting && outcome) throw new HttpsError("permission-denied", "Account deletion requested.");
-    if (!outcome && snap.get("recoverAt").toMillis() > Date.now()) return false;
+    if (!outcome && !(unused && abandonUnused) && snap.get("recoverAt").toMillis() > Date.now()) return false;
     // A draft could have preceded a refusal. Never publish it without a terminal provider outcome.
     const result: Outcome = snap.get("terminal") ?? outcome ?? {
       ...(unused ? { cachedInput: 0, reasoning: 0 } : {}),
