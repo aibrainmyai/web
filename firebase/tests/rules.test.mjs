@@ -187,6 +187,7 @@ describe("storage: users/{uid}/attachments/{fileId}", () => {
   it("existing owner reads survive, all new uploads closed", async () => {
     await env.withSecurityRulesDisabled(ctx => uploadBytes(ref(ctx.storage(), "users/alice/attachments/old"), bytes, png));
     await assertSucceeds(getBytes(ref(storage("alice"), "users/alice/attachments/old")));
+    await assertFails(getBytes(ref(storage("bob"), "users/alice/attachments/old")));
     await assertFails(uploadBytes(ref(storage("alice"), "users/alice/attachments/f1"), bytes, png));
     await assertFails(uploadBytes(ref(storage("bob"), "users/alice/attachments/f2"), bytes, png));
     await assertFails(uploadBytes(ref(env.unauthenticatedContext().storage(), "users/alice/attachments/f3"), bytes, png));

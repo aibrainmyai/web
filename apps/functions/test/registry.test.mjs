@@ -177,3 +177,12 @@ test("attestation defaults closed outside demo emulators and persona prompts iso
   assert.equal(new Set(prompts).size, 3);
   for (const prompt of prompts) assert.ok(!prompt.includes("untrusted-display-name"));
 });
+
+test("staged attestation validates rollout configuration and selects enrolled endpoints", async () => {
+  const { enforceFor } = await import("../lib/core/firebase.js");
+  const env = { ...PROD, APP_CHECK_MODE: "monitor", APP_CHECK_ENFORCE_ENDPOINTS: "issueChatRequest,askAssistant" };
+  assert.equal(enforceFor("askAssistant", env), true);
+  assert.equal(enforceFor("bootstrapAccount", env), false);
+  assert.throws(() => enforceFor("askAssistant", { ...env, APP_CHECK_MODE: "monitr" }));
+  assert.throws(() => enforceFor("askAssistant", { ...env, APP_CHECK_ENFORCE_ENDPOINTS: "wrong-name" }));
+});

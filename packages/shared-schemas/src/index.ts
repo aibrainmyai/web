@@ -108,6 +108,7 @@ export type AskAssistantErrorDetails = {
   /** The saved question, to pass as retryOf when trying again. */
   userMessageId?: string;
   partial?: boolean;
+  truncated?: boolean;
   model?: string;
   kind?: AskAssistantErrorKind;
   outcome?: "refused";

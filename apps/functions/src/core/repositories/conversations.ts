@@ -103,6 +103,7 @@ export const conversationsRepo = {
     });
     batch.update(conv, {
       messageCount: FieldValue.increment(1),
+      latestUserMessageId: mid,
       preview: firstChars(input.question, PREVIEW_CHARS),
       lastMessageAt: now,
       updatedAt: now,
@@ -116,6 +117,8 @@ export const conversationsRepo = {
     uid: string,
     cid: string,
     input: {
+      updatePreview: boolean;
+      truncated: boolean;
       parentId: string;
       content: string;
       status: AssistantStatus;
@@ -140,15 +143,15 @@ export const conversationsRepo = {
       status: input.status,
       ...(input.status === "refused" ? { refusalCategory: input.refusalCategory ?? null } : {}),
       parentId: input.parentId,
+      ...(input.truncated ? { truncated: true } : {}),
       rating: 0,
       createdAt: now,
     });
     batch.update(conv, {
       messageCount: FieldValue.increment(1),
       // A refusal has no text; the preview keeps showing the question.
-      ...(input.content ? { preview: firstChars(input.content, PREVIEW_CHARS) } : {}),
-      persona: input.persona,
-      lastMessageAt: now,
+      ...(input.content && input.updatePreview ? { preview: firstChars(input.content, PREVIEW_CHARS) } : {}),
+      ...(input.updatePreview ? { persona: input.persona, lastMessageAt: now } : {}),
       updatedAt: now,
     });
   },

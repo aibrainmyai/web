@@ -21,6 +21,8 @@ export function attestationRequired(env: NodeJS.ProcessEnv) {
 const protectedEndpoints = ["acceptConsent", "askAssistant", "bootstrapAccount", "deleteAccount", "getAssistantModels", "issueChatRequest", "chatRequestStatus"];
 
 export function enforceFor(endpoint: string, env = process.env) {
+  if (env.APP_CHECK_MODE !== undefined && !["monitor", "enforce"].includes(env.APP_CHECK_MODE))
+    throw new Error("APP_CHECK_MODE must be monitor or enforce");
   const staged = (env.APP_CHECK_ENFORCE_ENDPOINTS ?? "").split(",").map(name => name.trim()).filter(Boolean);
   if (staged.some(name => !protectedEndpoints.includes(name)))
     throw new Error("Unknown App Check endpoint in APP_CHECK_ENFORCE_ENDPOINTS");

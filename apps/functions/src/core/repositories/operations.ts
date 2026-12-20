@@ -52,7 +52,8 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
       if (ticket.get("identity") !== identity) throw new HttpsError("already-exists", "Request identity conflict.");
       throw new HttpsError("aborted", "This request has already been admitted.");
     }
-    if (intent.conversationId && !(await tx.get(db.doc(`users/${uid}/conversations/${conversationId}`))).exists)
+    const thread = intent.conversationId ? await tx.get(db.doc(`users/${uid}/conversations/${conversationId}`)) : null;
+    if (thread && !thread.exists)
       throw new HttpsError("not-found", "Conversation missing.");
     const lock = db.doc(`users/${uid}/activeThreads/${conversationId}`);
     if ((await tx.get(lock)).exists)
@@ -73,6 +74,7 @@ export async function reserve(uid: string, id: string, intent: Intent, model: Mo
     });
     tx.update(ref, {
       hold: budget?.hold ?? null,
+      updatePreview: !intent.retryOf || thread?.get("latestUserMessageId") === intent.retryOf,
       uid, day, identity, conversationId, userMessageId, answerId, persona: intent.persona,
       model: { key: model.key, provider: model.provider, modelId: model.modelId, pricing: model.pricing },
       state: "reserved", purgeAt: FieldValue.delete(), recoverAt: Timestamp.fromMillis(now.getTime() + 240000),
@@ -151,6 +153,7 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
     if (!outcome && snap.get("recoverAt").toMillis() > Date.now()) return false;
     // A draft could have preceded a refusal. Never publish it without a terminal provider outcome.
     const result: Outcome = snap.get("terminal") ?? outcome ?? {
+      ...(unused ? { cachedInput: 0, reasoning: 0 } : {}),
       text: "", status: "error", tokensIn: unused ? 0 : null, tokensOut: unused ? 0 : null,
       error: { message: "The turn was interrupted. Your chat quota was restored.", details: { conversationId, userMessageId } },
     };
@@ -172,8 +175,10 @@ export async function settle(ref: DocumentReference, outcome?: Outcome) {
     if (snap.get("hold")) settleHold(tx, uid, ref.id, snap.get("hold"), cost, model.key, day);
     if (ownsLock) tx.delete(lock);
     if (!refund) conversationsRepo.addAssistantMessage(tx, answerId, uid, conversationId, {
+      updatePreview: snap.get("updatePreview") !== false,
       parentId: userMessageId, content: result.text, status: result.status,
       refusalCategory: result.error?.details.refusalCategory as string | null,
+      truncated: result.error?.details.truncated === true,
       modelId: model.modelId, persona, tokensIn: result.tokensIn, tokensOut: result.tokensOut,
     });
     tx.update(ref, {
@@ -192,7 +197,26 @@ async function recoverPage() {
   // Version preconditions protect any ticket admitted while this page was being read.
   const removed = await Promise.allSettled(expired.docs.map(doc => doc.ref.delete({ lastUpdateTime: doc.updateTime })));
   const stale = await db.collectionGroup("operations").where("recoverAt", "<=", Timestamp.now()).limit(100).get();
-  const outcomes = await Promise.allSettled(stale.docs.map(doc => settle(doc.ref)));
+  const outcomes = await Promise.allSettled(stale.docs.map(async doc => {
+    try {
+      await settle(doc.ref);
+      return false;
+    } catch {
+      // A transient or invalid projection must not permanently occupy the oldest page.
+      await db.runTransaction(async tx => {
+        const current = await tx.get(doc.ref);
+        if (!current.exists || !current.updateTime?.isEqual(doc.updateTime)) return;
+        const failures = (current.get("recoveryFailures") ?? 0) + 1;
+        tx.update(doc.ref, {
+          recoveryFailures: failures,
+          recoverAt: Timestamp.fromMillis(Date.now() + 1000 * 2 ** Math.min(failures, 12)),
+        });
+      });
+      return true;
+    }
+  }));
+  const delayed = outcomes.filter(result => result.status === "fulfilled" && result.value).length;
+  if (delayed) console.warn("Chat projections delayed", { delayed, examined: stale.size });
   if ([...removed, ...outcomes].some(result => result.status === "rejected")) throw new Error("Unsettled chat operations remain");
   return expired.size === 250 || stale.size === 100;
 }

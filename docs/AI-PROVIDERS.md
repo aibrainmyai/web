@@ -1,4 +1,4 @@
-# AI providers (Milestone 2)
+# AI providers and Phase 1.1 admission
 
 How `askAssistant` chooses a provider and model, what it records, and how to change or deploy it safely.
 Status labels used below: **Implemented** (code and automated tests), **Mock-tested** (exercised end to end against the local mock only), **Live-tested** (answered by the real provider through this code).
@@ -7,7 +7,7 @@ Status labels used below: **Implemented** (code and automated tests), **Mock-tes
 
 | Provider | API | Status | Models in the registry |
 |---|---|---|---|
-| OpenAI | Chat Completions, streamed | Implemented, not live-tested in Milestone 2 | `gpt-5.4-nano` (unverified, the production default), `gpt-6-luna` (unverified, unassigned) |
+| OpenAI | Chat Completions, streamed | Implemented, not live-tested in Milestone 2 | `gpt-5.4-nano` (unverified production candidate), `gpt-6-luna` (unverified, unassigned) |
 | Groq | OpenAI-compatible Chat Completions, streamed | Implemented; live-tested on the emulator 13 Dec 2026 | `openai/gpt-oss-120b` (verified, **development only**) |
 | Anthropic | Messages API via `@anthropic-ai/sdk` 1.20.0, streamed | Implemented, unit-tested with a fake client; no live call | none |
 | xAI | Responses API, `store: false`, **not streamed** | Implemented, unit-tested with a fake transport; no live call | none |
@@ -104,3 +104,6 @@ OpenAI's deprecations page (checked 14 Dec 2026) lists `gpt-5.4-nano` for shutdo
 Every real route requires verified pricing and capabilities. Only qualified compatible Chat Completions routes have a cost bound. All current rates remain unavailable. The server-only spending/service record holds enabled, ceiling, spent, held, perMinute and maxConcurrent. Amounts use integer nano-USD, and the cumulative ceiling includes unresolved liabilities from prior days. Set enabled false to stop further paid admission. Never reset held or spent for a date change. No production figures have been selected.
 
 Each intentional generation gets a server-issued request ID. The 24-hour admission/replay window uses server time. Unknown and expired identities fail closed. Retain dispatching operations through recovery and exclude them from automated purges. Only a new user action may start another attempt. For uncertain charges reconcile provider_charges by operation ID with approved provider records using the admin-only reconcileCharge helper. The original daily ledger retains the uncertainty of the contemporaneous measurement. Do not use a missing usage report as evidence of zero cost.
+
+
+The worker refunds a reserved turn with no dispatch claim after the recovery deadline. A dispatching turn with missing terminal evidence keeps its potential provider charge. An original measurement stays on the operation and charge record. Verified reconciliation records a separate adjustment, updates aggregate exposure and updates reconciled_provider_days. Use a non-personal billing evidence reference. Validate the reference against the provider statement before running the privileged helper.

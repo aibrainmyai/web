@@ -2,7 +2,7 @@ import { requireActive } from "../core/repositories/lifecycle.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { z } from "zod";
 import { REGION, enforceFor } from "../core/firebase.js";
-import { upperBound } from "../core/repositories/budget.js";
+import { hasServiceCapacity } from "../core/repositories/budget.js";
 import { MODELS } from "../ai/registry.js";
 import { plansRepo } from "../core/repositories/plans.js";
 import { aiConfigRepo } from "../core/repositories/aiConfig.js";
@@ -37,9 +37,12 @@ export const getAssistantModels = onCall<unknown, Promise<Result>>(
     for (const p of PERSONA_IDS) assignments[p] = await aiConfigRepo.assignmentFor(p);
 
     const models = describeModels(PERSONA_IDS, assignments, providerKeys(), plan.allowedModels);
+    const capacities = new Map<string, boolean>();
     for (const item of models) {
       const model = MODELS.find(m => m.provider === item.provider && m.modelId === item.modelId);
-      if (item.available && !item.mock && (!model || !upperBound(model))) {
+      if (!item.available || item.mock) continue;
+      if (model && !capacities.has(model.key)) capacities.set(model.key, await hasServiceCapacity(model));
+      if (!model || !capacities.get(model.key)) {
         item.available = false;
         item.problem = "not_configured";
       }

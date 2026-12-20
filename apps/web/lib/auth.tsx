@@ -62,13 +62,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const { db, functions } = firebase();
         const userRef = doc(db, "users", user.uid);
 
-        // Returning users already have a profile and a role claim, so skip the function call (and its cold start).
+        // Returning users already have a profile, so skip the function call (and its cold start).
 
         const existing = await getDoc(userRef);
         if (!existing.exists()) {
           await user.getIdToken(true); // puts the name set at registration into the token the function reads
           await createApiClient(functions).bootstrapAccount({ language: browserLanguage() });
-          await user.getIdToken(true); // brings the new role claim into the token
         }
         if (cancelled) return;
         setBootstrapError(null);

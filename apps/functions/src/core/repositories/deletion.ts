@@ -14,7 +14,7 @@ function enabled() {
 
 export async function requestDeletion(uid: string, authTime: number) {
   if (!uid || uid.includes("/") || uid === "." || uid === "..") throw new HttpsError("invalid-argument", "Unsupported account identifier.");
-  if (!enabled()) throw new HttpsError("failed-precondition", "Deletion is pending policy approval.");
+  if (!enabled() || (!isLocalEmulator() && !process.env.APPROVED_ERASURE_POLICY_VERSION?.trim())) throw new HttpsError("failed-precondition", "Deletion is pending policy approval.");
   const age = Date.now() / 1000 - authTime;
   if (!Number.isFinite(age) || age < -30 || age > 300)
     throw new HttpsError("unauthenticated", "Please reauthenticate.");
@@ -108,9 +108,12 @@ export async function erase(uid: string) {
       const snap = await tx.get(job);
       if (snap.get("lease") !== lease) return;
       const failures = failed ? (snap.get("failures") ?? 0) + 1 : 0;
-      tx.update(job, complete
-        ? { state: "complete", completedAt: Timestamp.now(), lease: FieldValue.delete(), nextRun: FieldValue.delete(), failures: FieldValue.delete() }
-        : { failures, lease: FieldValue.delete(), nextRun: Timestamp.fromMillis(Date.now() + (failed ? 1000 * 2 ** Math.min(failures, 12) : 0)) });
+      if (complete) {
+        tx.set(job, { state: "complete", completedAt: Timestamp.now(), receipt: snap.get("receipt") });
+      } else {
+        const delay = failed ? 1000 * 2 ** Math.min(failures, 12) : 0;
+        tx.update(job, { failures, lease: FieldValue.delete(), nextRun: Timestamp.fromMillis(Date.now() + delay) });
+      }
     });
   }
 }

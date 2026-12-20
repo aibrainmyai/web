@@ -44,11 +44,14 @@ function ConsentGate({ uid, children }: { uid: string; children: ReactNode }) {
 
   useEffect(() => {
     let live = true;
+    const renew = () => setState("needed");
+    window.addEventListener("myai-consent-required", renew);
     hasCurrentConsents(uid)
       .then((ok) => live && setState(ok ? "ok" : "needed"))
       .catch(() => live && setError("Cannot verify the current notices. Reload to try again."));
     return () => {
       live = false;
+      window.removeEventListener("myai-consent-required", renew);
     };
   }, [uid]);
 

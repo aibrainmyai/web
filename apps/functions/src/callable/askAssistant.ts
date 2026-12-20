@@ -55,7 +55,9 @@ const input = z
 type Chunk = { type: "meta"; conversationId: string; userMessageId: string } | { type: "delta"; text: string };
 type Result = { conversationId: string; answer: string };
 
-export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
+// Dependencies are supplied by server code only. The callable payload cannot select a transport.
+export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = adapterFor, persistOutcome = stageOutcome) {
+  return onCall<unknown, Promise<Result>, Chunk>(
   {
     region: REGION,
     // Both secrets must exist for a deploy; an unused one holds the UNSET_SECRET placeholder.
@@ -81,7 +83,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     if (prior) return prior;
     // ai_config/assignments: null (on hold) means the default route; a bad assignment fails, never falls back.
     const assignment = await aiConfigRepo.assignmentFor(persona);
-    const resolved = resolveRoute(assignment, providerKeys());
+    const resolved = selectRoute(assignment, providerKeys());
     if ("error" in resolved) {
       if (resolved.error.reason === "not_configured") {
         throw new HttpsError("failed-precondition", "The AI service is not configured on the server yet.", { kind: "not_configured" });
@@ -145,7 +147,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     let checkpointFailed = false;
     let failure: ReturnType<typeof classifyFailure> | undefined;
     const startedAt = Date.now();
-    const adapter = adapterFor(route.provider, route.apiKey);
+    const adapter = selectAdapter(route.provider, route.apiKey);
 
     await claimDispatch(uid, requestId, deadline);
     try {
@@ -216,7 +218,7 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     }
 
     try {
-      await stageOutcome(ref, result);
+      await persistOutcome(ref, result);
       if (!(await settle(ref, result))) {
         const stored = await replay(uid, requestId, { ...parsed.data, persona });
         if (stored) return stored;
@@ -233,3 +235,6 @@ export const askAssistant = onCall<unknown, Promise<Result>, Chunk>(
     return { conversationId, answer: text };
   },
 );
+}
+
+export const askAssistant = createAskAssistant();

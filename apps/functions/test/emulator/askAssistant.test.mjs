@@ -362,3 +362,181 @@ it("rejects a second active turn in the same thread before consuming quota", asy
   await reserve(owner, next.requestId, later, MOCK_MODEL, 10);
   assert.equal((await admin.doc("usage_records/" + owner + "_" + turn.day).get()).get("chats"), 2);
 });
+
+it("refunds an undispatched paid reservation once and grants one dispatch claim under contention", async () => {
+  const { issueRequest, reserve, claimDispatch, operation, settle } = await import("../../lib/core/repositories/operations.js");
+  const { accept } = await import("../../lib/core/repositories/consent.js");
+  const owner = "reserved-paid-fixture";
+  await accept(owner, "demo-v1");
+  const model = { key: "openai:fixture", provider: "openai", modelId: "fixture",
+    capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+    pricing: { inputPerMTok: 1, outputPerMTok: 1, checkedOn: "fixture", source: "fixture" } };
+  const service = admin.doc("spending/service");
+  await service.set({ enabled: true, ceiling: 50000000, spent: 0, held: 0, maxConcurrent: 1, perMinute: 10 });
+  const intent = { question: "Synthetic", persona: "hang-tuah" };
+  const { requestId } = await issueRequest(owner);
+  const { day } = await reserve(owner, requestId, intent, model, 5);
+  const unused = operation(owner, requestId);
+  await unused.update({ recoverAt: new Date(0) });
+  assert.deepEqual(await Promise.all([settle(unused), settle(unused)]).then(results => results.sort()), [false, true]);
+  assert.equal((await service.get()).get("held"), 0);
+  assert.equal((await service.get()).get("spent"), 0);
+  assert.equal((await admin.doc("usage_records/" + owner + "_" + day).get()).get("chats"), 0);
+  await assert.rejects(claimDispatch(owner, requestId, Date.now() + 60000));
+  const second = await issueRequest(owner);
+  await reserve(owner, second.requestId, intent, model, 5);
+  let dispatches = 0;
+  const send = async () => {
+    await claimDispatch(owner, second.requestId, Date.now() + 60000);
+    dispatches++;
+  };
+  await Promise.allSettled([send(), send()]);
+  assert.equal(dispatches, 1);
+});
+
+it("retries failed deletion jobs without blocking another due account", async () => {
+  const { processDeletions } = await import("../../lib/core/repositories/deletion.js");
+  const queue = admin.collection("account_deletions");
+  const future = new Date(Date.now() + 3600000);
+  const batch = admin.batch();
+  for (let n = 0; n < 21; n++) batch.set(queue.doc("backlog-" + n), { state: "queued", nextRun: future });
+  const failing = queue.doc("x".repeat(129));
+  const due = queue.doc("zz-due-fixture");
+  batch.set(failing, { state: "queued", nextRun: new Date(0), receipt: "fixture" });
+  batch.set(due, { state: "queued", nextRun: new Date(0), receipt: "fixture" });
+  await batch.commit();
+  await processDeletions();
+  assert.equal((await due.get()).get("state"), "complete");
+  assert.equal((await failing.get()).get("failures"), 1);
+  assert.equal((await queue.doc("backlog-0").get()).get("state"), "queued");
+});
+
+it("regenerating a historical answer preserves the current thread preview", async () => {
+  const { accept } = await import("../../lib/core/repositories/consent.js");
+  const { issueRequest, reserve, settle, claimDispatch, operation } = await import("../../lib/core/repositories/operations.js");
+  const { MOCK_MODEL } = await import("../../lib/ai/registry.js");
+  const owner = "historical-reply";
+  await accept(owner, "demo-v1");
+  async function turn(intent, text) {
+    const { requestId } = await issueRequest(owner);
+    const info = await reserve(owner, requestId, { persona: "hang-tuah", ...intent }, MOCK_MODEL, 10);
+    await claimDispatch(owner, requestId, Date.now() + 60000);
+    await settle(operation(owner, requestId), { text, status: "complete", tokensIn: 0, tokensOut: 0 });
+    return info;
+  }
+  const first = await turn({ question: "First" }, "one");
+  await turn({ question: "Second", conversationId: first.conversationId }, "two");
+  await turn({ question: "First", conversationId: first.conversationId, retryOf: first.userMessageId }, "old reply");
+  const thread = admin.doc("users/" + owner + "/conversations/" + first.conversationId);
+  assert.equal((await thread.get()).get("preview"), "two");
+  assert.equal((await thread.collection("messages").where("parentId", "==", first.userMessageId).get()).size, 2);
+});
+
+it("counts adapter dispatches through the chat handler with real free and pro plan reads", async () => {
+  const { createAskAssistant } = await import("../../lib/callable/askAssistant.js");
+  const { accept } = await import("../../lib/core/repositories/consent.js");
+  const { issueRequest } = await import("../../lib/core/repositories/operations.js");
+  const model = { key: "openai:fixture", provider: "openai", modelId: "fixture",
+    capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+    pricing: { inputPerMTok: 1, outputPerMTok: 1, checkedOn: "fixture", source: "fixture" } };
+  const service = admin.doc("spending/service");
+  let dispatches = 0;
+  const handler = createAskAssistant(() => ({ route: { model, modelId: model.modelId, provider: model.provider } }),
+    () => ({ async *stream() {
+      dispatches++;
+      yield { type: "text", text: "fixture answer" };
+      yield { type: "usage", inputTokens: 2, outputTokens: 1 };
+      yield { type: "finish", reason: "stop" };
+    } }));
+  for (const planId of ["free", "pro"]) {
+    const owner = "handler-" + planId;
+    await accept(owner, "demo-v1");
+    await admin.doc("plans/" + planId).set({ allowedModels: ["fixture"], dailyLimits: { chats: 2 } });
+    await admin.doc("users/" + owner).set({ planId });
+    const { requestId } = await issueRequest(owner);
+    const invoke = () => handler.run({ auth: { uid: owner }, data: { requestId, question: "fixture" } });
+    const before = dispatches;
+    await service.set({ enabled: false, held: 0, spent: 0, ceiling: 20000000, maxConcurrent: 1, perMinute: 5 });
+    await assert.rejects(invoke(), { code: "resource-exhausted" });
+    assert.equal(dispatches, before);
+    await service.update({ enabled: true });
+    const first = await invoke();
+    assert.deepEqual(await invoke(), first);
+    assert.equal(dispatches, before + 1);
+    assert.equal((await service.get()).get("spent"), 3000);
+    assert.equal((await service.get()).get("held"), 0);
+    const daily = await admin.doc("usage_records/" + owner + "_" + dayKey()).get();
+    assert.equal(daily.get("chats"), 1);
+    assert.equal(daily.get("knownNanoUsd"), 3000);
+  }
+});
+
+it("quarantines an ambiguous paid refusal after a terminal write outage without redispatch", async () => {
+  const { createAskAssistant } = await import("../../lib/callable/askAssistant.js");
+  const { accept } = await import("../../lib/core/repositories/consent.js");
+  const { issueRequest, operation, settle } = await import("../../lib/core/repositories/operations.js");
+  const { reconcileCharge } = await import("../../lib/core/repositories/budget.js");
+  const owner = "refusal-storage-outage";
+  await accept(owner, "demo-v1");
+  await admin.doc("plans/free").set({ allowedModels: ["fixture"], dailyLimits: { chats: 3 } });
+  const service = admin.doc("spending/service");
+  await service.set({ enabled: true, held: 0, spent: 0, ceiling: 20000000, maxConcurrent: 1, perMinute: 5 });
+  const model = { key: "openai:fixture", provider: "openai", modelId: "fixture",
+    capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+    pricing: { inputPerMTok: 1, outputPerMTok: 1, checkedOn: "fixture", source: "fixture" } };
+  let dispatches = 0;
+  const handler = createAskAssistant(() => ({ route: { model, modelId: model.modelId, provider: model.provider } }),
+    () => ({ async *stream() {
+      dispatches++;
+      yield { type: "text", text: "provisional" };
+      yield { type: "finish", reason: "refusal" };
+    } }), async () => { throw new Error("synthetic unavailable"); });
+  const { requestId } = await issueRequest(owner);
+  const invoke = () => handler.run({ auth: { uid: owner }, data: { requestId, question: "fixture" } });
+  await assert.rejects(invoke(), { code: "unavailable" });
+  await assert.rejects(invoke(), { code: "aborted" });
+  const ref = operation(owner, requestId);
+  await ref.update({ recoverAt: new Date(0) });
+  assert.equal(await settle(ref), true);
+  assert.equal(await settle(ref), false);
+  const snap = await ref.get();
+  assert.equal(snap.get("refunded"), true);
+  const thread = admin.doc("users/" + owner + "/conversations/" + snap.get("conversationId"));
+  assert.equal((await thread.collection("messages").where("role", "==", "assistant").get()).size, 0);
+  assert.ok((await service.get()).get("held") > 0);
+  await reconcileCharge(requestId, 12, "synthetic-statement");
+  await reconcileCharge(requestId, 12, "synthetic-statement");
+  assert.equal((await service.get()).get("held"), 0);
+  assert.equal((await service.get()).get("spent"), 12);
+  const charge = await admin.doc("provider_charges/" + requestId).get();
+  assert.equal(charge.get("measuredNanoUsd"), null);
+  assert.equal(charge.get("reconciledNanoUsd"), 12);
+  assert.equal((await ref.get()).get("costNanoUsd"), null);
+  assert.equal(dispatches, 1);
+});
+
+it("backs off a failed projection so later chat recovery pages can advance", async () => {
+  const { recoverExpired } = await import("../../lib/core/repositories/operations.js");
+  const ref = admin.doc("users/recovery-fixture/operations/failed-projection");
+  await ref.set({ state: "dispatching", recoverAt: new Date(0), uid: "recovery-fixture",
+    day: "20260101", model: { key: "mock:mock", pricing: null, modelId: "mock", provider: "mock" },
+    conversationId: "thread", answerId: "answer", userMessageId: "question", persona: "hang-tuah" });
+  await recoverExpired();
+  const snap = await ref.get();
+  assert.equal(snap.get("state"), "dispatching");
+  assert.equal(snap.get("recoveryFailures"), 1);
+  assert.ok(snap.get("recoverAt").toMillis() > Date.now());
+});
+
+it("a delayed prior-minute reservation cannot reopen the UID rate bucket", async () => {
+  const { db } = await import("../../lib/core/firebase.js");
+  const { prepareHold } = await import("../../lib/core/repositories/budget.js");
+  const model = { provider: "openai", capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
+    pricing: { inputPerMTok: 1, outputPerMTok: 1, checkedOn: "fixture", source: "fixture" } };
+  const service = db.doc("spending/service");
+  await service.set({ enabled: true, held: 0, spent: 0, ceiling: 90000000, maxConcurrent: 4, perMinute: 1 });
+  const claim = date => db.runTransaction(async tx => (await prepareHold(tx, "delayed-minute", model, date)).apply());
+  await claim(new Date("2026-01-01T00:01:00Z"));
+  await assert.rejects(claim(new Date("2026-01-01T00:00:59Z")), { code: "resource-exhausted" });
+  assert.equal((await service.get()).get("held"), 18192000);
+});

@@ -3,6 +3,7 @@ import { HttpsError } from "firebase-functions/v2/https";
 import type { ModelEntry } from "../../ai/registry.js";
 import { MAX_OUTPUT_TOKENS } from "../../assistant/personas.js";
 import { db } from "../firebase.js";
+import { isLocalEmulator } from "../../ai/registry.js";
 import { nanoCost, validCount } from "./usage.js";
 
 const service = db.doc("spending/service");
@@ -17,6 +18,14 @@ export function upperBound(model: ModelEntry) {
   const tokensIn = capabilities.contextTokens;
   const cachedInput = (pricing.cachedInputPerMTok ?? 0) > pricing.inputPerMTok ? tokensIn : 0;
   return nanoCost(model, { tokensIn, tokensOut: MAX_OUTPUT_TOKENS, cachedInput });
+}
+
+export async function hasServiceCapacity(model: ModelEntry) {
+  const hold = upperBound(model);
+  if (!hold) return false;
+  const config = (await service.get()).data();
+  return config?.enabled === true && [config.spent, config.held, config.ceiling, config.perMinute, config.maxConcurrent].every(validCount)
+    && config.perMinute > 0 && config.maxConcurrent > 0 && config.spent + config.held + hold <= config.ceiling;
 }
 
 // The approved envelope is cumulative across day changes. Never reset outstanding holds.
@@ -57,7 +66,8 @@ export function settleHold(tx: Transaction, uid: string, id: string, hold: numbe
 }
 
 // Operator-side reconciliation only. Never expose this as a client callable.
-export async function reconcileCharge(id: string, cost: number) {
+export async function reconcileCharge(id: string, cost: number, evidence?: string) {
+  if (!isLocalEmulator() && !evidence?.trim()) throw new Error("Verified billing reference required");
   if (!validCount(cost)) throw new Error("Invalid nano-USD amount");
   const ref = db.collection("provider_charges").doc(id);
   await db.runTransaction(async tx => {
@@ -68,6 +78,9 @@ export async function reconcileCharge(id: string, cost: number) {
     const hold = charge.get("hold");
     tx.update(service, { held: FieldValue.increment(-hold), spent: FieldValue.increment(cost),
       ...(cost > hold ? { enabled: false } : {}) });
-    tx.update(ref, { cost, reconciledNanoUsd: cost, reconciledAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection("reconciled_provider_days").doc(charge.get("day")), {
+      adjustedNanoUsd: FieldValue.increment(cost), reconciledCalls: FieldValue.increment(1),
+    }, { merge: true });
+    tx.update(ref, { evidence: evidence ?? "demo-fixture", cost, reconciledNanoUsd: cost, reconciledAt: FieldValue.serverTimestamp() });
   });
 }

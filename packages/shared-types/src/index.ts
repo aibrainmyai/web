@@ -65,6 +65,7 @@ export interface Message {
   /** Only on status "refused": the provider's refusal category, or null when it gave none. */
   refusalCategory?: string | null;
   parentId: string | null;
+  truncated?: boolean;
   rating: -1 | 0 | 1;
   createdAt: TimestampLike;
 }

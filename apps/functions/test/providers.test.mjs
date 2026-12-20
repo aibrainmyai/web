@@ -75,7 +75,7 @@ test("openai-compatible: streams text, usage and a stop finish; sends the Milest
 });
 
 test("openai-compatible: finish_reason length maps to length, anything unknown to other", async () => {
-  for (const [raw, want] of [["length", "length"], ["content_filter", "other"], [null, "other"]]) {
+  for (const [raw, want] of [["length", "length"], ["content_filter", "refusal"], ["unknown", "other"], [null, "other"]]) {
     const { impl } = fakeFetch({ sse: [chunk("x", raw ? { finish_reason: raw } : {}), "[DONE]"] });
     const adapter = createOpenAICompatibleAdapter({ name: "openai", endpoint: "https://e/x", apiKey: "k", fetchImpl: impl });
     const events = await collect(adapter.stream(request()));
@@ -306,4 +306,33 @@ test("malformed frames fail and EOF without finish stays incomplete", async () =
     if (malformed) await assert.rejects(events, ProviderStreamError);
     else assert.equal((await events).at(-1).reason, "other");
   }
+});
+
+test("compatible provider leaves a stop and tentative meter unconfirmed on early EOF", async () => {
+  const { impl, calls } = fakeFetch({ sse: [
+    chunk("partial", { finish_reason: "stop" }),
+    JSON.stringify({ choices: [], usage: { prompt_tokens: 4, completion_tokens: 2 } }),
+  ] });
+  const adapter = createOpenAICompatibleAdapter({ name: "openai", apiKey: "fixture", endpoint: "https://example.test", fetchImpl: impl });
+  const events = await collect(adapter.stream(request()));
+  assert.equal(events.at(-1).reason, "other");
+  assert.equal(events.filter(event => event.type === "usage").length, 0);
+  assert.equal(calls.length, 1);
+});
+
+test("a content filter closes a provisional reply as refused", async () => {
+  const { impl } = fakeFetch({ sse: [chunk("provisional"), chunk("", { finish_reason: "content_filter" }), "[DONE]"] });
+  const adapter = createOpenAICompatibleAdapter({ name: "openai", apiKey: "fixture", endpoint: "https://example.test", fetchImpl: impl });
+  assert.equal((await collect(adapter.stream(request()))).at(-1).reason, "refusal");
+});
+
+test("a usage frame before later output cannot settle the final bill", async () => {
+  const { impl } = fakeFetch({ sse: [
+    JSON.stringify({ choices: [], usage: { prompt_tokens: 8, completion_tokens: 1 } }),
+    chunk("later output", { finish_reason: "stop" }), "[DONE]",
+  ] });
+  const adapter = createOpenAICompatibleAdapter({ name: "groq", apiKey: "fixture", endpoint: "https://example.test", fetchImpl: impl });
+  const events = await collect(adapter.stream(request()));
+  assert.equal(events.at(-1).reason, "stop");
+  assert.equal(events.some(event => event.type === "usage"), false);
 });
