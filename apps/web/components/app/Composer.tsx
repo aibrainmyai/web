@@ -7,7 +7,8 @@ type ComposerProps = {
   ready?: boolean;
   placeholder?: string;
   disabledHint?: string;
-  onSend?: (text: string) => void;
+  /** Return false to keep the text, when it could not be sent. */
+  onSend?: (text: string) => boolean | void;
   listening?: boolean;
   onMic?: () => void;
   micEnabled?: boolean;
@@ -37,8 +38,7 @@ export function Composer({
           e.preventDefault();
           const next = text.trim();
           if (!canSend || !onSend || !next) return;
-          onSend(next);
-          setText("");
+          if (onSend(next) !== false) setText("");
         }}
       >
         <label htmlFor="composer" className="sr-only">

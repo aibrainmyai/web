@@ -54,9 +54,9 @@ const DESKTOP_QUERY = "(min-width: 1024px)";
 
 type Phase = "idle" | "thinking" | "streaming";
 /** A turn on screen. "refused": the AI provider's safety policy declined to answer. */
-type Turn = Omit<JarvisTurn, "status"> & { status?: JarvisTurn["status"] | "refused" | "truncated"; parentId?: string | null };
+type Turn = Omit<JarvisTurn, "status"> & { status?: JarvisTurn["status"] | "refused" | "truncated"; parentId?: string | null; saved?: boolean };
 /** `userMessageId` is the saved question, so a retry answers it without saving it a second time. */
-type Failure = { message: string; offer?: PersonaId; question: string; userMessageId?: string };
+type Failure = { message: string; offer?: PersonaId; question: string; userMessageId?: string; localId?: string };
 
 /** The server's own message where there is one; the SDK falls back to the bare code otherwise. */
 function describeError(err: unknown): { message: string; details: AskAssistantErrorDetails } {
@@ -73,6 +73,7 @@ function toTurn(id: string, m: Message): Turn {
   return {
     id,
     role: m.role === "user" ? "user" : "assistant",
+    saved: true,
     content: m.content,
     parentId: m.parentId,
     status: m.truncated ? "truncated" : m.status === "error" || m.status === "refused" ? m.status : "complete",
@@ -132,16 +133,14 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
   const [unusedTicket, setUnusedTicket] = useState(false);
   const [pendingRecovery, setPendingRecovery] = useState(false);
   const [recoveryMessage, setRecoveryMessage] = useState("");
-  const pendingKey = user ? "myai.request." + user.uid + "." + (initialId ?? "new") : null;
+  /** Bumped when a recovered turn must be read back from the server. */
+  const [reload, setReload] = useState(0);
+  // Once a thread has an ID its pending request belongs to that thread, not to the next new briefing.
+  const pendingKey = user ? "myai.request." + user.uid + "." + (initialId ?? convId ?? "new") : null;
 
   useEffect(() => {
     if (!user || !pendingKey || abort.current) return;
     const legacyKey = "myai.request." + user.uid;
-    const notice = sessionStorage.getItem(pendingKey + ".outcome");
-    if (notice) {
-      setRecoveryMessage(notice);
-      sessionStorage.removeItem(pendingKey + ".outcome");
-    }
     const id = findTicket(pendingKey) ?? sessionStorage.getItem(legacyKey);
     setPendingRecovery(Boolean(id));
     if (!id) return;
@@ -156,12 +155,15 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
         forgetTicket(owner, requestId);
         if (sessionStorage.getItem(legacyKey) === requestId) sessionStorage.removeItem(legacyKey);
         setPendingRecovery(false);
-        const notice = recoveredOutcomes[status.outcome ?? status.state] ?? "Request settled.";
-        setRecoveryMessage(notice);
+        setRecoveryMessage(recoveredOutcomes[status.outcome ?? status.state] ?? "Request settled.");
         setRecoveryAttempt(n => n + 1);
-        if (status.conversationId && (!initialId || status.conversationId === initialId)) {
-          sessionStorage.setItem("myai.request." + owner + "." + status.conversationId + ".outcome", notice);
-          window.location.replace("/chat/" + status.conversationId);
+        const thread = initialId ?? convId;
+        if (status.conversationId && (!thread || status.conversationId === thread)) {
+          // Read the thread back in place. A page reload would discard text waiting in the composer.
+          setFailure(null);
+          setLoad("loading");
+          adopt(status.conversationId);
+          setReload(n => n + 1);
         }
         return;
       }
@@ -173,13 +175,16 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     }
     void check(id);
     return () => { live = false; clearTimeout(timer); };
+    // pendingKey already changes with the thread.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, pendingKey, initialId, recoveryAttempt]);
 
-  // Load a saved thread once. New turns are then added locally as they stream.
+  // Load a saved thread once, and again after a recovered request. New turns are added locally as they stream.
   useEffect(() => {
-    if (!initialId || !user) return;
+    const threadId = initialId ?? (reload ? convId : null);
+    if (!threadId || !user) return;
     let live = true;
-    const conv = doc(firebase().db, "users", user.uid, "conversations", initialId);
+    const conv = doc(firebase().db, "users", user.uid, "conversations", threadId);
     Promise.all([getDoc(conv), getDocs(query(collection(conv, "messages"), orderBy("createdAt", "asc")))])
       .then(([c, msgs]) => {
         if (!live) return;
@@ -202,7 +207,9 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     return () => {
       live = false;
     };
-  }, [initialId, user]);
+    // convId alone must not trigger a read: it changes while a new thread is streaming.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialId, user, reload]);
 
   // On a new thread the URL is swapped to /chat/{id} without remounting; "New briefing" (/chat) starts over.
   useEffect(() => {
@@ -212,7 +219,9 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     silence();
     setConvId(null);
     setTurns([]);
+    setLoad("ready");
     setFailure(null);
+    setRecoveryMessage("");
     setPhase("idle");
     setSpeakingId(null);
     // Only a route change should reset; convId changes on its own while a thread starts.
@@ -247,17 +256,37 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     if (!initialId && window.location.pathname !== `/chat/${cid}`) window.history.replaceState(null, "", `/chat/${cid}`);
   }
 
+  /** Returns false, keeping the typed text, when an earlier request (often from another tab) still owns this thread. */
+  function submit(text: string) {
+    if (pendingKey && findTicket(pendingKey)) {
+      setRecoveryAttempt(n => n + 1);
+      return false;
+    }
+    void ask(text);
+    return true;
+  }
+
+  function retry(failed: Failure, asPersona: PersonaId) {
+    if (pendingKey && findTicket(pendingKey)) return;
+    // A question the server never saved is sent as a new one, so drop its unsaved copy first.
+    if (!failed.userMessageId) setTurns(prev => prev.filter(t => t.id !== failed.localId));
+    void ask(failed.question, asPersona, failed.userMessageId);
+  }
+
   async function ask(text: string, asPersona: PersonaId = personaId, retryOf?: string) {
     const question = text.trim();
     if (!user || !pendingKey || findTicket(pendingKey) || pendingRecovery || abort.current || busy || !question || load !== "ready") return;
     silence();
     setSpeakingId(null);
     setFailure(null);
+    setRecoveryMessage("");
     const replyId = crypto.randomUUID();
+    const localId = crypto.randomUUID();
+    const api = createApiClient(firebase().functions);
     // A retry adds only a new reply under the question already on screen.
     setTurns((prev) => [
       ...prev,
-      ...(retryOf ? [] : [{ id: crypto.randomUUID(), role: "user" as const, content: question, status: "complete" as const }]),
+      ...(retryOf ? [] : [{ id: localId, role: "user" as const, content: question, status: "complete" as const }]),
       { id: replyId, role: "assistant", content: "", status: "streaming", persona: asPersona },
     ]);
     setPhase("thinking");
@@ -269,7 +298,6 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     let savedQuestionId = retryOf;
 
     try {
-      const api = createApiClient(firebase().functions);
       requestId = await api.issueChatRequest();
       if (controller.signal.aborted) return;
       rememberTicket(pendingKey, requestId);
@@ -289,7 +317,9 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       for await (const chunk of res.stream) {
         if (controller.signal.aborted) return;
         if (chunk.type === "meta") {
-          rememberTicket("myai.request." + user.uid + "." + chunk.conversationId, requestId);
+          const threadKey = "myai.request." + user.uid + "." + chunk.conversationId;
+          rememberTicket(threadKey, requestId);
+          if (threadKey !== pendingKey) localStorage.removeItem(pendingKey + ":" + requestId);
           adopt(chunk.conversationId);
           savedQuestionId = chunk.userMessageId;
         }
@@ -309,6 +339,13 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       const { message, details } = describeError(err);
       if (details.kind === "consent_required") window.dispatchEvent(new Event("myai-consent-required"));
       if (requestId && (details.outcome || details.partial !== undefined)) forgetTicket(user.uid, requestId);
+      else if (requestId) {
+        // Cancelling is transactional on the server: a ticket that never ran is closed for good, and an admitted
+        // one is left alone for recovery. Offline, the ticket stays and polling takes over.
+        const status = await api.chatRequestStatus(requestId, true).catch(() => null);
+        if (controller.signal.aborted) return;
+        if (status && (status.state === "expired" || status.outcome === "refunded")) forgetTicket(user.uid, requestId);
+      }
       if (details.conversationId) adopt(details.conversationId);
       // A refusal is the provider's decision, not a failure: show it in the reply, keep none of the
       // text that streamed before it (the server saved none), and offer no other persona.
@@ -319,7 +356,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       // Keep partial text and mark it failed, as the server saved it; drop an empty reply bubble.
       if (received && details.partial) update((t) => ({ ...t, status: details.truncated ? "truncated" : "error" }));
       else setTurns((prev) => prev.filter((t) => t.id !== replyId));
-      setFailure({ message, offer: details.offer, question, userMessageId: details.userMessageId ?? savedQuestionId });
+      setFailure({ message, offer: details.offer, question, userMessageId: details.userMessageId ?? savedQuestionId, localId });
     } finally {
       if (abort.current === controller) {
         abort.current = null;
@@ -359,7 +396,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     stopMic.current = startListening(
       (transcript) => {
         setListening(false);
-        void ask(transcript);
+        submit(transcript);
       },
       () => setListening(false),
     );
@@ -368,6 +405,9 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
   const mode: HoloMode =
     phase === "thinking" ? "thinking" : phase === "streaming" || speakingId ? "speaking" : listening ? "listening" : "idle";
   const empty = turns.length === 0;
+  const last = turns.at(-1);
+  /** A saved question with no reply, for example after a refund: offer to answer it without saving it twice. */
+  const unanswered = load === "ready" && !busy && !pendingRecovery && !failure && last?.role === "user" && last.saved ? last : null;
 
   const palette = persona.palette;
   const hologramPanel = (className: string) => (
@@ -505,23 +545,33 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
                   <Button
                     type="button"
                     variant="outline"
+                    disabled={busy || pendingRecovery}
                     onClick={() => {
                       const offer = failure.offer!;
                       choosePersona(offer);
-                      void ask(failure.question, offer, failure.userMessageId);
+                      retry(failure, offer);
                     }}
                   >
                     Ask {personaById(failure.offer).name}
                   </Button>
                 )}
+                {!pendingRecovery && (
+                  <Button type="button" variant="outline" disabled={busy} onClick={() => retry(failure, personaId)}>Try again</Button>
+                )}
               </div>
+            </div>
+          )}
+          {unanswered && (
+            <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-3 px-4 pb-2 text-sm text-text-muted">
+              <span className="min-w-0 flex-1">This question has no reply.</span>
+              <Button type="button" variant="outline" onClick={() => void ask(unanswered.content, personaId, unanswered.id)}>Try again</Button>
             </div>
           )}
           <Composer
             ready={load === "ready" && !busy && !pendingRecovery}
-            disabledHint={busy ? `${persona.name} is answering…` : load === "loading" ? "Loading this conversation…" : "This conversation can't be continued."}
+            disabledHint={busy ? `${persona.name} is answering…` : pendingRecovery ? "Waiting for your previous request…" : load === "loading" ? "Loading this conversation…" : "This conversation can't be continued."}
             placeholder={`Message ${persona.name}…`}
-            onSend={(t) => void ask(t)}
+            onSend={submit}
             listening={listening}
             onMic={toggleMic}
             micEnabled={micOk && load === "ready" && !busy && !pendingRecovery}

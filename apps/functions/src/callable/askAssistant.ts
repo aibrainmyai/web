@@ -1,4 +1,4 @@
-import { claimDispatch, reserve, operation, checkpoint, stageOutcome, replay, settle, type Outcome } from "../core/repositories/operations.js";
+import { claimDispatch, reserve, releaseUnused, operation, checkpoint, stageOutcome, replay, settle, type Outcome } from "../core/repositories/operations.js";
 import { requireActive } from "../core/repositories/lifecycle.js";
 import { requireConsent } from "../core/repositories/consent.js";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
@@ -31,6 +31,11 @@ import { classifyFailure, failureMessage, PARTIAL_MESSAGE, REFUSED_MESSAGE } fro
  */
 
 const HISTORY_TURNS = 8;
+/** Drafts are diagnostic only and are never published, so a slow one must not hold up the answer. */
+const DRAFT_WAIT_MS = 2000;
+const TERMINAL_ATTEMPTS = 3;
+
+const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 // Mirrors askAssistantInput in packages/shared-schemas.
 const input = z
@@ -56,7 +61,7 @@ type Chunk = { type: "meta"; conversationId: string; userMessageId: string } | {
 type Result = { conversationId: string; answer: string };
 
 // Dependencies are supplied by server code only. The callable payload cannot select a transport.
-export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = adapterFor, persistOutcome = stageOutcome) {
+export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = adapterFor, persistOutcome = stageOutcome, saveDraft = checkpoint) {
   return onCall<unknown, Promise<Result>, Chunk>(
   {
     region: REGION,
@@ -122,8 +127,6 @@ export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = a
     const { conversationId, userMessageId } = await reserve(uid, parsed.data.requestId,
       { ...parsed.data, persona, question }, route.model);
 
-    const history: Turn[] = existingId ? await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, userMessageId) : [];
-
     /** A client that disconnects makes sendChunk reject; generation continues so the answer is still saved. */
     async function send(chunk: Chunk) {
       try {
@@ -132,8 +135,6 @@ export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = a
         /* client gone */
       }
     }
-    await send({ type: "meta", conversationId, userMessageId });
-    await requireActive(uid);
 
     let text = "";
     let tokensIn: number | null = null;
@@ -144,12 +145,24 @@ export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = a
     let refusalCategory: string | null = null;
     const ref = operation(uid, requestId);
     let nextCheckpoint = Date.now() + 5000;
-    let checkpointFailed = false;
+    let closed: HttpsError | undefined;
     let failure: ReturnType<typeof classifyFailure> | undefined;
     const startedAt = Date.now();
-    const adapter = selectAdapter(route.provider, route.apiKey);
-
-    await claimDispatch(uid, requestId, deadline);
+    let history: Turn[] = [];
+    let adapter: ReturnType<typeof adapterFor>;
+    try {
+      if (existingId) history = await conversationsRepo.recentTurns(uid, existingId, HISTORY_TURNS, userMessageId);
+      await send({ type: "meta", conversationId, userMessageId });
+      await requireActive(uid);
+      adapter = selectAdapter(route.provider, route.apiKey);
+      await claimDispatch(uid, requestId, deadline);
+    } catch (err) {
+      // Nothing was sent to the provider. Free the quota, hold and thread now; the worker is the fallback.
+      await releaseUnused(ref).catch(() => logger.warn("unused reservation left for recovery", { requestId }));
+      if (err instanceof HttpsError) throw err;
+      logger.error("chat setup failed before dispatch", { requestId });
+      throw new HttpsError("unavailable", "The assistant could not start this reply. Please try again.", { conversationId, userMessageId });
+    }
     try {
       const events = adapter.stream({
         model: modelId,
@@ -162,12 +175,13 @@ export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = a
         if (event.type === "text") {
           text += event.text;
           if (Date.now() >= nextCheckpoint) {
-            try {
-              await checkpoint(ref, text);
-            } catch {
-              checkpointFailed = true;
-              throw new Error("Conversation checkpoint unavailable");
-            }
+            // A closed turn or account ends delivery. A storage fault only skips this draft.
+            const draft = saveDraft(ref, text).catch((err: unknown) => {
+              if (err instanceof HttpsError) closed = err;
+              else logger.warn("chat draft not saved", { requestId });
+            });
+            await Promise.race([draft, pause(DRAFT_WAIT_MS)]);
+            if (closed) throw closed;
             nextCheckpoint = Date.now() + 5000;
           }
           await send({ type: "delta", text: event.text });
@@ -184,7 +198,7 @@ export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = a
         }
       }
     } catch (err) {
-      if (checkpointFailed) throw new HttpsError("unavailable", "Reply persistence is pending.", { conversationId });
+      if (closed) throw new HttpsError("unavailable", "Reply persistence is pending.", { conversationId });
       tokensIn = null;
       tokensOut = null;
       failure = classifyFailure(err);
@@ -217,15 +231,24 @@ export function createAskAssistant(selectRoute = resolveRoute, selectAdapter = a
         : { result: "empty" };
     }
 
-    try {
-      await persistOutcome(ref, result);
-      if (!(await settle(ref, result))) {
-        const stored = await replay(uid, requestId, { ...parsed.data, persona });
-        if (stored) return stored;
-        throw new Error("Missing turn");
+    // Both writes are idempotent, so a transient outage is retried here. The provider is never called again.
+    let settled: boolean | undefined;
+    for (let attempt = 1; settled === undefined; attempt++) {
+      try {
+        await persistOutcome(ref, result);
+        settled = await settle(ref, result);
+      } catch (err) {
+        if (err instanceof HttpsError || attempt === TERMINAL_ATTEMPTS || Date.now() >= deadline) {
+          logger.error("chat settlement unconfirmed", { requestId });
+          throw new HttpsError("unavailable", "Saving the answer is unconfirmed. Check history before sending again.", details);
+        }
+        await pause(250 * 2 ** attempt);
       }
-    } catch {
-      logger.error("chat settlement unconfirmed", { requestId });
+    }
+    if (!settled) {
+      // Settled earlier, by the worker or by a commit whose acknowledgement was lost. Report what was saved.
+      const stored = await replay(uid, requestId, { ...parsed.data, persona });
+      if (stored) return stored;
       throw new HttpsError("unavailable", "Saving the answer is unconfirmed. Check history before sending again.", details);
     }
     await providerHealthRepo.record(route.model, health, Date.now() - startedAt)
