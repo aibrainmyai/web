@@ -6,6 +6,17 @@ service firebase.storage {
         && !firestore.exists(/databases/(default)/documents/account_deletions/$(uid));
       allow write: if false;
     }
+    // The custom hologram body: one photo per user. The owner may read, replace and remove it; nothing else.
+    match /users/{uid}/hologram/custom {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid
+          && !firestore.exists(/databases/(default)/documents/account_deletions/$(uid));
+      }
+      allow read, delete: if owner();
+      allow create, update: if owner()
+        && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
     match /{allPaths=**} { allow read, write: if false; }
   }
 }

@@ -1,10 +1,11 @@
 // Security rules tests (PLAN section 20): signed out, owner, another user, and attempted writes to fields the
 // owner may not change. Run with `pnpm test:rules` (needs Java; the script starts the emulators itself).
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
-import { getBytes, ref, uploadBytes } from "firebase/storage";
+import { deleteObject, getBytes, ref, uploadBytes } from "firebase/storage";
 
 const here = (f) => new URL(`../${f}`, import.meta.url);
 /** `firebase emulators:exec` sets these; the defaults match firebase.json. */
@@ -198,6 +199,56 @@ describe("storage: users/{uid}/attachments/{fileId}", () => {
   });
   it("other paths are closed", async () => {
     await assertFails(uploadBytes(ref(storage("alice"), "public/x.png"), bytes, png));
+  });
+  it("no client may delete an attachment, the owner included", async () => {
+    await env.withSecurityRulesDisabled(ctx => uploadBytes(ref(ctx.storage(), "users/alice/attachments/keep"), bytes, png));
+    await assertFails(deleteObject(ref(storage("alice"), "users/alice/attachments/keep")));
+    await assertFails(deleteObject(ref(storage("bob"), "users/alice/attachments/keep")));
+    await assertSucceeds(getBytes(ref(storage("alice"), "users/alice/attachments/keep")));
+  });
+});
+
+describe("storage: users/{uid}/hologram/custom", () => {
+  const path = "users/alice/hologram/custom";
+  const bytes = new Uint8Array([1, 2, 3]);
+  const storage = (uid) => env.authenticatedContext(uid).storage();
+  it("the owner uploads a jpeg, png or webp, reads it back, replaces it and removes it", async () => {
+    for (const contentType of ["image/jpeg", "image/png", "image/webp"])
+      await assertSucceeds(uploadBytes(ref(storage("alice"), path), bytes, { contentType }));
+    await assertSucceeds(getBytes(ref(storage("alice"), path)));
+    await assertSucceeds(deleteObject(ref(storage("alice"), path)));
+    // Gone: the owner is still allowed to read, so the error is "not found", not a rules denial.
+    await getBytes(ref(storage("alice"), path)).then(
+      () => assert.fail("the photo is still there"),
+      (e) => assert.equal(e.code, "storage/object-not-found"),
+    );
+  });
+  it("refuses other types and files over 8 MB", async () => {
+    await assertFails(uploadBytes(ref(storage("alice"), path), bytes, { contentType: "image/gif" }));
+    await assertFails(uploadBytes(ref(storage("alice"), path), bytes, { contentType: "text/html" }));
+    await assertFails(uploadBytes(ref(storage("alice"), path), new Uint8Array(8 * 1024 * 1024 + 1), { contentType: "image/png" }));
+    await assertSucceeds(uploadBytes(ref(storage("alice"), path), new Uint8Array(8 * 1024 * 1024), { contentType: "image/png" }));
+  });
+  it("other users and signed-out clients can neither read, write nor delete it", async () => {
+    await env.withSecurityRulesDisabled(ctx => uploadBytes(ref(ctx.storage(), path), bytes, { contentType: "image/png" }));
+    await assertFails(getBytes(ref(storage("bob"), path)));
+    await assertFails(uploadBytes(ref(storage("bob"), path), bytes, { contentType: "image/png" }));
+    await assertFails(deleteObject(ref(storage("bob"), path)));
+    const anonStorage = env.unauthenticatedContext().storage();
+    await assertFails(getBytes(ref(anonStorage, path)));
+    await assertFails(uploadBytes(ref(anonStorage, path), bytes, { contentType: "image/png" }));
+    await assertFails(deleteObject(ref(anonStorage, path)));
+  });
+  it("only that one file: other names under hologram/ stay closed", async () => {
+    await assertFails(uploadBytes(ref(storage("alice"), "users/alice/hologram/other"), bytes, { contentType: "image/png" }));
+    await assertFails(uploadBytes(ref(storage("alice"), "users/alice/hologram/custom/x"), bytes, { contentType: "image/png" }));
+  });
+  it("a deletion marker fences the photo", async () => {
+    await env.withSecurityRulesDisabled(ctx => uploadBytes(ref(ctx.storage(), path), bytes, { contentType: "image/png" }));
+    await seed(db => setDoc(doc(db, "account_deletions/alice"), { state: "pending" }));
+    await assertFails(getBytes(ref(storage("alice"), path)));
+    await assertFails(uploadBytes(ref(storage("alice"), path), bytes, { contentType: "image/png" }));
+    await assertFails(deleteObject(ref(storage("alice"), path)));
   });
 });
 

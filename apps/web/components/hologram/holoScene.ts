@@ -4,6 +4,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { hologram, personaPalettes, type HoloState } from "@myai/design-tokens";
 import type { AvatarConfig } from "@/lib/avatars";
+import type { Portrait } from "@/lib/customBody";
 
 /**
  * Three.js hologram assistant on a projection podium.
@@ -28,7 +29,8 @@ export type HoloScene = {
   setMode: (mode: HoloMode) => void;
   /** Colours for the four states, from the selected persona's palette. */
   setPalette: (states: Record<HoloMode, string>) => void;
-  setAvatar: (avatar: AvatarConfig) => void;
+  /** For the custom body, `portrait` is the photo's luminance grid; the presets ignore it. */
+  setAvatar: (avatar: AvatarConfig, portrait?: Portrait | null) => void;
   /** Call on each spoken word to drive lip sync. */
   pulseWord: () => void;
   /** Rotate the camera to look from an angle in radians (0 = front, PI = back). */
@@ -396,7 +398,7 @@ export function createHoloScene(
   const F_SKIN = 0, F_HAIR = 1, F_EYE = 2, F_MOUTH = 3, F_ACCENT = 4, F_CLOTH = 5;
 
   const VOXEL_VERT = /* glsl */ `
-    attribute vec4 aData;   // feature, seed, height in the bust (0..1), unused
+    attribute vec4 aData;   // feature, seed, height in the bust (0..1), photo brightness (0.5 for the presets)
     attribute vec3 aNormal; // outward field normal at the voxel
     uniform float uTime;
     uniform float uMotion;  // 0 with prefers-reduced-motion: every pattern holds still
@@ -442,7 +444,7 @@ export function createHoloScene(
       // Brighter where the surface turns away from the viewer: the hologram's rim.
       vec3 nv = normalize(normalMatrix * aNormal);
       float rim = pow(1.0 - abs(nv.z), 2.0);
-      glow *= kind * (0.8 + 0.7 * rim);
+      glow *= kind * (0.8 + 0.7 * rim) * (0.2 + 1.6 * aData.w);
 
       vec3 local = position * uVoxel * 0.78;
       if (feature > 2.5 && feature < 3.5) local.y *= 1.0 + uMouth * 1.8 * uMotion;
@@ -508,28 +510,46 @@ export function createHoloScene(
    * Casual); male bodies have none. Business: square shoulders, lapels (and a tie for Male). Casual: rounded
    * shoulders, a hood at the neck (Female) or a crew neck and a backwards cap (Male).
    */
-  function bustField(avatar: AvatarConfig) {
+  /**
+   * Brightness of the photo's centre square at a point on the bust, seen from the front: the square spans
+   * x -0.4..0.4 and y 0..0.8, so a portrait's face lands on the head. 0.5 without a photo.
+   */
+  function photoAt(p: Portrait | null | undefined, x: number, y: number, z: number): number {
+    if (!p) return 0.5;
+    const col = Math.floor(((x + 0.4) / 0.8) * p.size);
+    const row = Math.floor((1 - y / 0.8) * p.size);
+    const v = col < 0 || row < 0 || col >= p.size || row >= p.size ? 0 : p.lum[row * p.size + col]!;
+    // The photo is projected from the front; the back of the bust gets a dimmer, even tone.
+    return z >= 0 ? v : 0.5 * v + 0.15;
+  }
+
+  function bustField(avatar: AvatarConfig, portrait?: Portrait | null) {
+    // The custom body is a neutral bust between the two builds, with no hair or trims: the photo gives the detail.
+    const custom = avatar.style === "custom";
     const male = avatar.gender === "male";
     const casual = avatar.style === "funky";
+    const pick = (m: number[], fm: number[]) => (custom ? m.map((v, i) => (v + fm[i]!) / 2) : male ? m : fm);
     const headC = [0, 0.57, 0];
-    const headR = male ? [0.095, 0.12, 0.106] : [0.088, 0.113, 0.1];
+    const headR = pick([0.095, 0.12, 0.106], [0.088, 0.113, 0.1]);
     const jawC = [0, 0.505, 0.012];
-    const jawR = male ? [0.072, 0.06, 0.08] : [0.062, 0.055, 0.072];
-    const neckR = male ? 0.05 : 0.04;
-    const torsoR = male ? [0.25, 0.26, 0.125] : [0.215, 0.25, 0.115];
-    const shX = (male ? 0.2 : 0.165) - (casual ? 0.01 : 0);
+    const jawR = pick([0.072, 0.06, 0.08], [0.062, 0.055, 0.072]);
+    const neckR = pick([0.05], [0.04])[0]!;
+    const torsoR = pick([0.25, 0.26, 0.125], [0.215, 0.25, 0.115]);
+    const shX = pick([0.2], [0.165])[0]! - (casual ? 0.01 : 0);
     const shY = casual ? 0.262 : 0.285; // Business shoulders sit higher and squarer
-    const shR = (male ? 0.068 : 0.058) + (casual ? 0.008 : 0);
-    const trapR = male ? 0.042 : 0.035;
+    const shR = pick([0.068], [0.058])[0]! + (casual ? 0.008 : 0);
+    const trapR = pick([0.042], [0.035])[0]!;
     const faceCut = [0, 0.53, 0.07];
     const faceCutR = [0.076, 0.11, 0.09];
 
     return (x: number, y: number, z: number): Sample => {
-      const head = smin(
+      let head = smin(
         smin(ell(x, y, z, headC, headR), ell(x, y, z, jawC, jawR), 0.03),
         ell(x, y, z, [0, 0.553, 0.092], [0.014, 0.026, 0.02]),
         0.01,
       );
+      // A light relief from the photo on the face: brighter parts stand slightly proud.
+      if (portrait && z > 0 && y > 0.42) head -= 0.008 * (photoAt(portrait, x, y, z) - 0.5);
       const neck = capsule(x, y, z, [0, 0.34, -0.005], [0, 0.5, -0.01], neckR);
       let body = ell(x, y, z, [0, 0.1, 0], torsoR);
       for (const side of [-1, 1]) {
@@ -550,7 +570,9 @@ export function createHoloScene(
       const skin = Math.min(head, Math.max(neck, cut));
 
       let hair = Infinity;
-      if (!male && !casual) {
+      if (custom) {
+        /* no hair mass: the photo shows the hair */
+      } else if (!male && !casual) {
         hair = smin(ell(x, y, z, [0, 0.585, -0.012], [0.097, 0.126, 0.112]), ell(x, y, z, [0, 0.46, -0.035], [0.122, 0.15, 0.095]), 0.03);
         hair = Math.max(hair, -ell(x, y, z, faceCut, faceCutR));
         hair = Math.max(hair, -Math.max(-z, y - 0.5)); // nothing in front of the throat
@@ -586,6 +608,11 @@ export function createHoloScene(
     if (p === "hair") return F_HAIR;
     if (p === "brim") return F_ACCENT;
     if (p === "cap") return F_CLOTH;
+    if (avatar.style === "custom") {
+      // Keep the mouth for lip sync; the photo supplies the eyes and everything else.
+      if (p === "head" && z > 0.05 && Math.abs(x) < Math.max(0.026, VOXEL) && Math.abs(y - MOUTH[1]) < Math.max(0.011, VOXEL * 0.6)) return F_MOUTH;
+      return p === "head" ? F_SKIN : F_CLOTH;
+    }
     if (p === "head") {
       const eyeR = Math.max(0.016, VOXEL * 0.75);
       if (z > 0.055 && Math.hypot(Math.abs(x) - 0.033, y - 0.582) < eyeR) return F_EYE;
@@ -607,10 +634,10 @@ export function createHoloScene(
     return F_CLOTH;
   }
 
-  function buildFigure(avatar: AvatarConfig): Rig {
-    const field = bustField(avatar);
+  function buildFigure(avatar: AvatarConfig, portrait?: Portrait | null): Rig {
+    const field = bustField(avatar, portrait);
     const owned: { dispose: () => void }[] = [];
-    type Vox = { x: number; y: number; z: number; f: number; n: [number, number, number]; seed: number };
+    type Vox = { x: number; y: number; z: number; f: number; n: [number, number, number]; seed: number; lum: number };
     const headVox: Vox[] = [];
     const bodyVox: Vox[] = [];
     const s = VOXEL;
@@ -628,7 +655,7 @@ export function createHoloScene(
           const gy = field(x, y + e, z).d - field(x, y - e, z).d;
           const gz = field(x, y, z + e).d - field(x, y, z - e).d;
           const gl = len3(gx, gy, gz) || 1;
-          const v: Vox = { x, y, z, f: featureOf(avatar, smp.part, x, y, z), n: [gx / gl, gy / gl, gz / gl], seed: rand() };
+          const v: Vox = { x, y, z, f: featureOf(avatar, smp.part, x, y, z), n: [gx / gl, gy / gl, gz / gl], seed: rand(), lum: photoAt(portrait, x, y, z) };
           (smp.part !== "body" && (y > NECK_Y || smp.part !== "head") ? headVox : bodyVox).push(v);
         }
       }
@@ -669,7 +696,7 @@ export function createHoloScene(
       list.forEach((v, i) => {
         mtx.makeTranslation(v.x, v.y - originY, v.z);
         mesh.setMatrixAt(i, mtx);
-        data.set([v.f, v.seed, v.y / 0.8, 0], i * 4);
+        data.set([v.f, v.seed, v.y / 0.8, v.lum], i * 4);
         normals.set(v.n, i * 3);
       });
       g.setAttribute("aData", new THREE.InstancedBufferAttribute(data, 4));
@@ -885,13 +912,14 @@ export function createHoloScene(
     scene.add(next.root);
   }
 
-  function setAvatar(avatar: AvatarConfig) {
+  function setAvatar(avatar: AvatarConfig, portrait?: Portrait | null) {
     const token = ++loadToken;
-    mount(buildFigure(avatar));
+    mount(buildFigure(avatar, portrait));
     // Read-only markers for tests and debugging: which body is drawn and from how many boxes.
     renderer.domElement.dataset.avatar = avatar.id;
     renderer.domElement.dataset.voxels = String(rig?.root.userData.voxels ?? 0);
     onAvatarStatus?.({ id: avatar.id, kind: "builtin" });
+    if (!avatar.modelUrl) return; // the custom body never loads a model
     fetch(avatar.modelUrl, { method: "HEAD" })
       .then((r) => {
         const type = r.headers.get("content-type") ?? "";

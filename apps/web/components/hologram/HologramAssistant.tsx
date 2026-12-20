@@ -3,6 +3,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { PersonaPalette } from "@myai/design-tokens";
 import { AVATARS, type AvatarConfig, type AvatarId } from "@/lib/avatars";
+import { CUSTOM_TYPES, type Portrait } from "@/lib/customBody";
 import type { HoloMode, HoloScene } from "./holoScene";
 
 export type { HoloMode };
@@ -35,6 +36,14 @@ type Props = {
   /** The persona's palette: its state colours tint the hologram and the status dot. */
   palette: PersonaPalette;
   onAvatarChange: (id: AvatarId) => void;
+  /** The custom body from the user's photo: its luminance grid once one is stored, and the upload state. */
+  custom: {
+    portrait: Portrait | null;
+    busy: boolean;
+    error: string | null;
+    onFile: (file: File) => void;
+    onRemove: () => void;
+  };
   className?: string;
 };
 
@@ -44,15 +53,17 @@ type Props = {
  * 3D view; on a wider panel it floats on its own row under the status chip, never over it.
  */
 export const HologramAssistant = forwardRef<HologramHandle, Props>(function HologramAssistant(
-  { mode, avatar, assistantName, palette, onAvatarChange, className = "" },
+  { mode, avatar, assistantName, palette, onAvatarChange, custom, className = "" },
   ref,
 ) {
   const mount = useRef<HTMLDivElement>(null);
   const holo = useRef<HoloScene | null>(null);
   const [failed, setFailed] = useState(false);
   const [spin, setSpin] = useState(false);
-  const latest = useRef({ mode, avatar, palette });
-  latest.current = { mode, avatar, palette };
+  const fileInput = useRef<HTMLInputElement>(null);
+  const portrait = avatar.id === "custom" ? custom.portrait : null;
+  const latest = useRef({ mode, avatar, palette, portrait });
+  latest.current = { mode, avatar, palette, portrait };
 
   useImperativeHandle(ref, () => ({ pulseWord: () => holo.current?.pulseWord() }), []);
 
@@ -65,7 +76,7 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
         // The built-in figure loads when no .glb model exists; no status note is shown for it.
         const scene = createHoloScene(mount.current);
         scene.setPalette(latest.current.palette.states);
-        scene.setAvatar(latest.current.avatar);
+        scene.setAvatar(latest.current.avatar, latest.current.portrait);
         scene.setMode(latest.current.mode);
         holo.current = scene;
         // A lost GPU context leaves a frozen canvas, so drop the scene and show the same fallback as a failed start.
@@ -103,8 +114,8 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
   }, [palette]);
 
   useEffect(() => {
-    holo.current?.setAvatar(avatar);
-  }, [avatar]);
+    holo.current?.setAvatar(avatar, portrait);
+  }, [avatar, portrait]);
 
   useEffect(() => {
     holo.current?.setAutoRotate(spin);
@@ -171,7 +182,7 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
       <div
         role="radiogroup"
         aria-label="Hologram body"
-        className="grid shrink-0 grid-cols-2 gap-1 border-t border-white/10 bg-black/60 p-1 @md:absolute @md:left-3 @md:top-14 @md:grid-cols-4 @md:rounded-md @md:border @md:bg-black/50 @md:backdrop-blur @2xl:left-auto @2xl:right-3 @2xl:top-3"
+        className="grid shrink-0 grid-cols-2 gap-1 border-t border-white/10 bg-black/60 p-1 @md:absolute @md:left-3 @md:top-14 @md:grid-cols-3 @4xl:grid-cols-5 @md:rounded-md @md:border @md:bg-black/50 @md:backdrop-blur @2xl:left-auto @2xl:right-3 @2xl:top-3"
       >
         {AVATARS.map((a) => {
           const on = a.id === avatar.id;
@@ -190,7 +201,63 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
             </button>
           );
         })}
+        {/* Custom: built here from the user's photo. Without a stored photo it opens the file picker. */}
+        <button
+          type="button"
+          role="radio"
+          aria-checked={avatar.id === "custom"}
+          disabled={custom.busy}
+          onClick={() => (custom.portrait ? onAvatarChange("custom") : fileInput.current?.click())}
+          className={`col-span-2 whitespace-nowrap rounded px-2.5 py-1 text-center text-xs leading-tight transition disabled:opacity-60 @md:col-span-1 ${
+            avatar.id === "custom" ? "bg-white/12 text-text" : "text-text-muted hover:bg-white/8 hover:text-text"
+          }`}
+        >
+          {custom.busy ? "Building…" : "Custom"}
+        </button>
       </div>
+
+      <input
+        ref={fileInput}
+        type="file"
+        accept={CUSTOM_TYPES.join(",")}
+        className="hidden"
+        aria-label="Choose a photo for the custom body"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) custom.onFile(file);
+        }}
+      />
+
+      {(custom.error || avatar.id === "custom") && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-white/10 bg-black/60 px-2 py-1 text-xs">
+          {custom.error && (
+            <p role="alert" className="mr-auto text-red-300">
+              {custom.error}
+            </p>
+          )}
+          {avatar.id === "custom" && (
+            <>
+              <button
+                type="button"
+                disabled={custom.busy}
+                onClick={() => fileInput.current?.click()}
+                className="rounded px-2 py-0.5 text-text-muted transition hover:bg-white/8 hover:text-text disabled:opacity-60"
+              >
+                Replace photo
+              </button>
+              <button
+                type="button"
+                disabled={custom.busy}
+                onClick={custom.onRemove}
+                className="rounded px-2 py-0.5 text-text-muted transition hover:bg-white/8 hover:text-text disabled:opacity-60"
+              >
+                Remove photo
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 });

@@ -9,14 +9,17 @@
  *   - optional animation clips named with idle / think / talk, used for natural body gestures
  */
 
-export type AvatarId = "business-female" | "business-male" | "funky-female" | "funky-male";
+export type PresetAvatarId = "business-female" | "business-male" | "funky-female" | "funky-male";
+/** "custom" is a bust built in the browser from the user's own photo (lib/customBody.ts). */
+export type AvatarId = PresetAvatarId | "custom";
 
 export type AvatarConfig = {
   id: AvatarId;
   /** Shown on the body picker. */
   label: string;
   gender: "female" | "male";
-  style: "business" | "funky";
+  style: "business" | "funky" | "custom";
+  /** Empty for the custom body: it never loads a model. */
   modelUrl: string;
   voice: { pitch: number; rate: number };
 };
@@ -56,8 +59,22 @@ export const AVATARS: readonly AvatarConfig[] = [
   },
 ] as const;
 
+/**
+ * The custom body. It has no hair mass or clothing trims of its own; the photo supplies the detail.
+ * Speech keeps the voice of the last preset chosen.
+ */
+export const CUSTOM_AVATAR: AvatarConfig = {
+  id: "custom",
+  label: "Custom",
+  gender: "female",
+  style: "custom",
+  modelUrl: "",
+  voice: { pitch: 1.0, rate: 1.0 },
+};
+
 export const DEFAULT_AVATAR: AvatarId = "business-female";
 
+/** A preset by id; anything else, "custom" included, gives the default preset. */
 export function avatarById(id: string | null | undefined): AvatarConfig {
   return AVATARS.find((a) => a.id === id) ?? AVATARS[0]!;
 }

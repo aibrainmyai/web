@@ -8,7 +8,8 @@ import type { AskAssistantErrorDetails } from "@myai/shared-schemas";
 import { createApiClient } from "@myai/api-client";
 import { jarvisHeadline, jarvisStarters, type JarvisTurn } from "@/lib/jarvis";
 import { silence, speak, speechSupported, startListening, synthesisSupported } from "@/lib/jarvisSpeech";
-import { avatarById, DEFAULT_AVATAR, type AvatarId } from "@/lib/avatars";
+import { avatarById, CUSTOM_AVATAR, DEFAULT_AVATAR, type AvatarId } from "@/lib/avatars";
+import { useCustomBody } from "@/lib/customBody";
 import { DEFAULT_PERSONA, PERSONAS, personaById, type PersonaId } from "@/lib/personas";
 import { firebase } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth";
@@ -20,6 +21,8 @@ import { Button, Notice, Spinner } from "@/components/ui";
 
 /** Stored body choice. The key predates the persona split and is kept so existing choices survive. */
 const AVATAR_KEY = "jarvis.avatar";
+/** "true" while the custom body (the user's photo) is chosen. AVATAR_KEY keeps the last preset, whose voice speech uses. */
+const CUSTOM_KEY = "myai.hologram.custom";
 const PERSONA_KEY = "myai.persona";
 /** Below lg the hologram is a short block the user can hide; the choice is remembered. */
 const HOLO_OPEN_KEY = "myai.hologram.open";
@@ -98,6 +101,8 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
   const [ttsOk, setTtsOk] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [avatarId, setAvatarId] = useState<AvatarId>(DEFAULT_AVATAR);
+  const [customOn, setCustomOn] = useState(false);
+  const customBody = useCustomBody(user?.uid);
   const [personaId, setPersonaId] = useState<PersonaId>(DEFAULT_PERSONA);
   /** null until measured on the client, so only one hologram (one WebGL context) is ever mounted. */
   const [desktop, setDesktop] = useState<boolean | null>(null);
@@ -114,6 +119,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     setMicOk(speechSupported());
     setTtsOk(synthesisSupported());
     setAvatarId(avatarById(window.localStorage.getItem(AVATAR_KEY)).id);
+    setCustomOn(window.localStorage.getItem(CUSTOM_KEY) === "true");
     setPersonaId(personaById(window.localStorage.getItem(PERSONA_KEY)).id);
     setHoloOpen(window.localStorage.getItem(HOLO_OPEN_KEY) !== "false");
     const mq = window.matchMedia(DESKTOP_QUERY);
@@ -242,9 +248,34 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     [],
   );
 
+  // The stored photo is gone (removed elsewhere, or never saved): fall back to the last preset.
+  useEffect(() => {
+    if (customBody.checked && !customBody.portrait && !customBody.busy && customOn) rememberCustom(false);
+  }, [customBody.checked, customBody.portrait, customBody.busy, customOn]);
+
+  function rememberCustom(on: boolean) {
+    setCustomOn(on);
+    window.localStorage.setItem(CUSTOM_KEY, String(on));
+  }
+
   function chooseAvatar(id: AvatarId) {
+    customBody.clearError();
+    if (id === "custom") {
+      if (customBody.portrait) rememberCustom(true);
+      return;
+    }
+    rememberCustom(false);
     setAvatarId(id);
     window.localStorage.setItem(AVATAR_KEY, id);
+  }
+
+  async function chooseCustomPhoto(file: File) {
+    // On any error the hook shows a message and the previous body stays.
+    if (await customBody.choose(file)) rememberCustom(true);
+  }
+
+  async function removeCustomPhoto() {
+    if (await customBody.remove()) rememberCustom(false);
   }
 
   function choosePersona(id: PersonaId) {
@@ -415,10 +446,17 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     <HologramAssistant
       ref={hologram}
       mode={mode}
-      avatar={avatar}
+      avatar={customOn && customBody.portrait ? CUSTOM_AVATAR : avatar}
       assistantName={persona.name}
       palette={palette}
       onAvatarChange={chooseAvatar}
+      custom={{
+        portrait: customBody.portrait,
+        busy: customBody.busy,
+        error: customBody.error,
+        onFile: chooseCustomPhoto,
+        onRemove: removeCustomPhoto,
+      }}
       className={className}
     />
   );
