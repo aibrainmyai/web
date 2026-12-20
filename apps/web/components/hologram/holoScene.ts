@@ -19,7 +19,8 @@ import type { Portrait } from "@/lib/customBody";
  * The built-in figure is a voxel bust: small boxes in an InstancedMesh, sampled from a head-and-shoulders
  * field, one silhouette per body (lib/avatars.ts). It floats in the beam above the podium. Phones get fewer
  * boxes, and prefers-reduced-motion holds every pattern still. A rigged .glb model replaces it only when one
- * is present; none ships today.
+ * is present; none ships today. The Custom body is different: a front-view relief of the user's photo in its own
+ * colours, with brightness for depth and a persona-coloured rim that carries the state glows.
  */
 
 export type HoloMode = HoloState;
@@ -29,7 +30,7 @@ export type HoloScene = {
   setMode: (mode: HoloMode) => void;
   /** Colours for the four states, from the selected persona's palette. */
   setPalette: (states: Record<HoloMode, string>) => void;
-  /** For the custom body, `portrait` is the photo's luminance grid; the presets ignore it. */
+  /** For the custom body, `portrait` is the photo's colour grid; the presets ignore it. */
   setAvatar: (avatar: AvatarConfig, portrait?: Portrait | null) => void;
   /** Call on each spoken word to drive lip sync. */
   pulseWord: () => void;
@@ -159,6 +160,8 @@ export function createHoloScene(
   // Shared uniforms: every hologram material reads the same colour and clock.
   let modeColors = toColors(personaPalettes["hang-tuah"].states);
   const uColor = { value: modeColors.idle.clone() };
+  /** The persona's full accent (its speaking colour), for the custom body's rim; it does not shift with state. */
+  const uAccent = { value: modeColors.speaking.clone() };
   const uTime = { value: 0 };
   const sceneDisposables: { dispose: () => void }[] = [pmrem, envTex];
 
@@ -398,7 +401,7 @@ export function createHoloScene(
   const F_SKIN = 0, F_HAIR = 1, F_EYE = 2, F_MOUTH = 3, F_ACCENT = 4, F_CLOTH = 5;
 
   const VOXEL_VERT = /* glsl */ `
-    attribute vec4 aData;   // feature, seed, height in the bust (0..1), photo brightness (0.5 for the presets)
+    attribute vec4 aData;   // feature, seed, height in the bust (0..1), unused
     attribute vec3 aNormal; // outward field normal at the voxel
     uniform float uTime;
     uniform float uMotion;  // 0 with prefers-reduced-motion: every pattern holds still
@@ -444,7 +447,7 @@ export function createHoloScene(
       // Brighter where the surface turns away from the viewer: the hologram's rim.
       vec3 nv = normalize(normalMatrix * aNormal);
       float rim = pow(1.0 - abs(nv.z), 2.0);
-      glow *= kind * (0.8 + 0.7 * rim) * (0.2 + 1.6 * aData.w);
+      glow *= kind * (0.8 + 0.7 * rim);
 
       vec3 local = position * uVoxel * 0.78;
       if (feature > 2.5 && feature < 3.5) local.y *= 1.0 + uMouth * 1.8 * uMotion;
@@ -510,21 +513,8 @@ export function createHoloScene(
    * Casual); male bodies have none. Business: square shoulders, lapels (and a tie for Male). Casual: rounded
    * shoulders, a hood at the neck (Female) or a crew neck and a backwards cap (Male).
    */
-  /**
-   * Brightness of the photo's centre square at a point on the bust, seen from the front: the square spans
-   * x -0.4..0.4 and y 0..0.8, so a portrait's face lands on the head. 0.5 without a photo.
-   */
-  function photoAt(p: Portrait | null | undefined, x: number, y: number, z: number): number {
-    if (!p) return 0.5;
-    const col = Math.floor(((x + 0.4) / 0.8) * p.size);
-    const row = Math.floor((1 - y / 0.8) * p.size);
-    const v = col < 0 || row < 0 || col >= p.size || row >= p.size ? 0 : p.lum[row * p.size + col]!;
-    // The photo is projected from the front; the back of the bust gets a dimmer, even tone.
-    return z >= 0 ? v : 0.5 * v + 0.15;
-  }
-
-  function bustField(avatar: AvatarConfig, portrait?: Portrait | null) {
-    // The custom body is a neutral bust between the two builds, with no hair or trims: the photo gives the detail.
+  function bustField(avatar: AvatarConfig) {
+    // "custom" without a photo (only while one loads) is a neutral bust between the two builds, with no hair or trims.
     const custom = avatar.style === "custom";
     const male = avatar.gender === "male";
     const casual = avatar.style === "funky";
@@ -543,13 +533,11 @@ export function createHoloScene(
     const faceCutR = [0.076, 0.11, 0.09];
 
     return (x: number, y: number, z: number): Sample => {
-      let head = smin(
+      const head = smin(
         smin(ell(x, y, z, headC, headR), ell(x, y, z, jawC, jawR), 0.03),
         ell(x, y, z, [0, 0.553, 0.092], [0.014, 0.026, 0.02]),
         0.01,
       );
-      // A light relief from the photo on the face: brighter parts stand slightly proud.
-      if (portrait && z > 0 && y > 0.42) head -= 0.008 * (photoAt(portrait, x, y, z) - 0.5);
       const neck = capsule(x, y, z, [0, 0.34, -0.005], [0, 0.5, -0.01], neckR);
       let body = ell(x, y, z, [0, 0.1, 0], torsoR);
       for (const side of [-1, 1]) {
@@ -571,7 +559,7 @@ export function createHoloScene(
 
       let hair = Infinity;
       if (custom) {
-        /* no hair mass: the photo shows the hair */
+        /* no hair mass */
       } else if (!male && !casual) {
         hair = smin(ell(x, y, z, [0, 0.585, -0.012], [0.097, 0.126, 0.112]), ell(x, y, z, [0, 0.46, -0.035], [0.122, 0.15, 0.095]), 0.03);
         hair = Math.max(hair, -ell(x, y, z, faceCut, faceCutR));
@@ -609,7 +597,7 @@ export function createHoloScene(
     if (p === "brim") return F_ACCENT;
     if (p === "cap") return F_CLOTH;
     if (avatar.style === "custom") {
-      // Keep the mouth for lip sync; the photo supplies the eyes and everything else.
+      // Mouth only, for lip sync; no eyes or trims.
       if (p === "head" && z > 0.05 && Math.abs(x) < Math.max(0.026, VOXEL) && Math.abs(y - MOUTH[1]) < Math.max(0.011, VOXEL * 0.6)) return F_MOUTH;
       return p === "head" ? F_SKIN : F_CLOTH;
     }
@@ -634,10 +622,10 @@ export function createHoloScene(
     return F_CLOTH;
   }
 
-  function buildFigure(avatar: AvatarConfig, portrait?: Portrait | null): Rig {
-    const field = bustField(avatar, portrait);
+  function buildFigure(avatar: AvatarConfig): Rig {
+    const field = bustField(avatar);
     const owned: { dispose: () => void }[] = [];
-    type Vox = { x: number; y: number; z: number; f: number; n: [number, number, number]; seed: number; lum: number };
+    type Vox = { x: number; y: number; z: number; f: number; n: [number, number, number]; seed: number };
     const headVox: Vox[] = [];
     const bodyVox: Vox[] = [];
     const s = VOXEL;
@@ -655,7 +643,7 @@ export function createHoloScene(
           const gy = field(x, y + e, z).d - field(x, y - e, z).d;
           const gz = field(x, y, z + e).d - field(x, y, z - e).d;
           const gl = len3(gx, gy, gz) || 1;
-          const v: Vox = { x, y, z, f: featureOf(avatar, smp.part, x, y, z), n: [gx / gl, gy / gl, gz / gl], seed: rand(), lum: photoAt(portrait, x, y, z) };
+          const v: Vox = { x, y, z, f: featureOf(avatar, smp.part, x, y, z), n: [gx / gl, gy / gl, gz / gl], seed: rand() };
           (smp.part !== "body" && (y > NECK_Y || smp.part !== "head") ? headVox : bodyVox).push(v);
         }
       }
@@ -696,7 +684,7 @@ export function createHoloScene(
       list.forEach((v, i) => {
         mtx.makeTranslation(v.x, v.y - originY, v.z);
         mesh.setMatrixAt(i, mtx);
-        data.set([v.f, v.seed, v.y / 0.8, v.lum], i * 4);
+        data.set([v.f, v.seed, v.y / 0.8, 0], i * 4);
         normals.set(v.n, i * 3);
       });
       g.setAttribute("aData", new THREE.InstancedBufferAttribute(data, 4));
@@ -738,6 +726,341 @@ export function createHoloScene(
         shared.uW.value.set(weights[0]!, weights[1]!, weights[2]!, weights[3]!);
         shared.uMouth.value = st.mouthOpen;
         shared.uLid.value = st.lid;
+        shared.uAssemble.value = Math.min(1, shared.uAssemble.value + st.dt / 0.8);
+      },
+      dispose() {
+        for (const d of owned) d.dispose();
+      },
+    };
+  }
+
+  // Custom body: a front-view voxel relief of the user's photo ---------------------------------
+  // One box per kept cell of the photo's centre square, in the photo's own colours. Brightness gives depth
+  // (brighter sits forward); the background was removed when the photo was read (lib/customBody.ts), so the
+  // boxes follow the person's outline. Each row is rounded like a slice through a bust, following the outline,
+  // so head and shoulders have volume. The persona's accent is only a faint glow behind the outer silhouette,
+  // carrying the state glows; every box keeps the photo's colour. While responding or while Speak plays, the
+  // boxes where the mouth sits open and close with the lip-sync value.
+  const RELIEF_CAP = compact ? 1000 : 2500;
+  const RELIEF_SIDE = 0.74; // width and height of the square, in bust space
+  const RELIEF_BOTTOM = 0.03;
+  const RELIEF_TONE = 0.03; // brightest cell sits this far in front of the darkest, on top of the bust's rounding
+  const RELIEF_ROUND = 0.11; // most a row's middle stands in front of its edges
+  const RELIEF_OVERLAP = 1.3; // boxes are wider than their cell, so the person reads as one surface
+
+  const RELIEF_VERT = /* glsl */ `
+    attribute vec3 aColor;  // the photo's colour, 0..1
+    attribute vec4 aInfo;   // rim (0/1), seed, height in the square (0..1), unused
+    attribute vec2 aMouth;  // mouth weight (0..1), position across the mouth (-1 top lip .. 1 bottom lip)
+    uniform float uTime;
+    uniform float uMotion;
+    uniform vec4 uW;
+    uniform float uMouth;
+    uniform float uAssemble;
+    uniform float uPitch;
+    uniform float uHalo;    // 1 for the halo pass: flat boxes behind the rim
+    varying vec3 vColor;
+    varying float vRim;
+    varying float vGlow;
+    varying float vShade;
+    varying float vMouthDark;
+    varying float vA;
+    varying float vFacing;
+    void main() {
+      vec3 center = vec3(instanceMatrix[3]);
+      // How squarely the relief faces the camera: the flat glow behind it fades when seen edge-on.
+      vFacing = abs(normalize((modelViewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz).z);
+      vec3 local = mat3(instanceMatrix) * position;
+      float t = uTime * uMotion;
+      float seed = aInfo.y;
+      float h = aInfo.z;
+
+      float idle = 0.85 + 0.15 * sin(t * 1.3 + seed * 6.2832);
+      float listen = 0.75 + 0.7 * pow(0.5 + 0.5 * sin(length(center.xy - vec2(0.0, 0.55)) * 50.0 - t * 6.0), 3.0);
+      float band = exp(-pow((h - fract(t * 0.45 + 0.35)) * 9.0, 2.0));
+      float think = 0.6 + 1.4 * band;
+      float speak = 1.0 + 0.3 * sin(t * 9.0) + 0.8 * uMouth;
+      vGlow = uW.x * idle + uW.y * listen + uW.z * think + uW.w * speak;
+
+      // The mouth: lips part (top up, bottom down) and the middle sinks back and darkens.
+      float open = aMouth.x * uMouth;
+      center.y -= aMouth.y * open * uPitch * 3.0 * uMotion;
+      center.z -= (1.0 - abs(aMouth.y)) * open * uPitch * 2.5 * uMotion;
+      vMouthDark = (1.0 - 0.6 * abs(aMouth.y)) * open;
+
+      // On a body change the boxes drift in from in front and grow to size.
+      float a = clamp(uAssemble * 1.7 - seed * 0.7, 0.0, 1.0);
+      a = a * a * (3.0 - 2.0 * a);
+      vec3 from = center + vec3(0.0, (seed - 0.5) * 0.3, 0.35);
+      vec3 pos = mix(from, center, a) + local * a;
+
+      vColor = min(aColor, vec3(0.94)); // a highlight stays its own colour, never pure white
+      vRim = aInfo.x;
+      vA = a;
+      // Front faces at full colour, sides a little darker: never above 1, so colours cannot wash out.
+      vShade = 0.66 + 0.34 * max(0.0, normal.z);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+    }
+  `;
+
+  const RELIEF_FRAG = /* glsl */ `
+    uniform vec3 uAccent;
+    uniform float uHalo;
+    varying vec3 vColor;
+    varying float vRim;
+    varying float vGlow;
+    varying float vShade;
+    varying float vMouthDark;
+    varying float vA;
+    varying float vFacing;
+    void main() {
+      vec3 rim = uAccent * clamp(0.7 + 0.3 * vGlow, 0.0, 1.0);
+      if (uHalo > 0.5) {
+        gl_FragColor = vec4(rim * 0.3 * vA * vFacing * vFacing, 1.0);
+        return;
+      }
+      // The open mouth shows as a dark gap; nothing else changes the photo's colour.
+      vec3 photo = mix(vColor * vShade, vec3(0.12, 0.03, 0.03), 0.85 * clamp(vMouthDark * 1.4, 0.0, 1.0));
+      gl_FragColor = vec4(clamp(photo, 0.0, 0.94), 1.0);
+    }
+  `;
+
+  /** Averages the photo into an n×n grid of cells; a cell is kept when most of its pixels are the subject. */
+  function reliefCells(p: Portrait, n: number) {
+    const cells: { i: number; j: number; r: number; g: number; b: number; lum: number }[] = [];
+    const kept = new Uint8Array(n * n);
+    for (let j = 0; j < n; j++) {
+      const y0 = Math.floor((j * p.size) / n), y1 = Math.max(y0 + 1, Math.floor(((j + 1) * p.size) / n));
+      for (let i = 0; i < n; i++) {
+        const x0 = Math.floor((i * p.size) / n), x1 = Math.max(x0 + 1, Math.floor(((i + 1) * p.size) / n));
+        let r = 0, g = 0, b = 0, l = 0, k = 0, all = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const q = y * p.size + x;
+            all++;
+            if (!p.keep[q]) continue;
+            k++;
+            r += p.rgb[q * 3]!;
+            g += p.rgb[q * 3 + 1]!;
+            b += p.rgb[q * 3 + 2]!;
+            l += p.lum[q]!;
+          }
+        }
+        if (k * 2 < all) continue;
+        kept[j * n + i] = 1;
+        cells.push({ i, j, r: r / k / 255, g: g / k / 255, b: b / k / 255, lum: l / k });
+      }
+    }
+    // The rim is the outer silhouette only: a kept cell next to a dropped one, or on the edge of the square.
+    const isRim = (c: { i: number; j: number }) =>
+      c.i === 0 || c.j === 0 || c.i === n - 1 || c.j === n - 1 ||
+      !kept[c.j * n + c.i - 1] || !kept[c.j * n + c.i + 1] || !kept[(c.j - 1) * n + c.i] || !kept[(c.j + 1) * n + c.i];
+    const rims = cells.map(isRim);
+    return { cells, rims, kept, rimCount: rims.filter(Boolean).length };
+  }
+
+  /**
+   * Where the mouth sits, from the silhouette alone: the head is the top of the outline down to the narrowest
+   * row (the neck) before the shoulders widen, and the mouth is centred about five sixths of the way down it.
+   */
+  function findMouth(kept: Uint8Array, n: number) {
+    const width = new Array<number>(n).fill(0);
+    const mid = new Array<number>(n).fill(n / 2);
+    for (let j = 0; j < n; j++) {
+      let count = 0, sum = 0;
+      for (let i = 0; i < n; i++) if (kept[j * n + i]) { count++; sum += i; }
+      width[j] = count;
+      if (count) mid[j] = sum / count;
+    }
+    const top = width.findIndex((w) => w > 0);
+    let bottom = n - 1;
+    while (bottom > top && !width[bottom]) bottom--;
+    const height = Math.max(1, bottom - top + 1);
+    // Widest row in the top third is the head's width; the neck is the narrowest row after it.
+    let headRow = top;
+    for (let j = top; j < top + height * 0.35; j++) if (width[j]! > width[headRow]!) headRow = j;
+    const headWidth = Math.max(1, width[headRow]!);
+    let neck = -1;
+    for (let j = headRow + 1; j < top + height * 0.75; j++) {
+      if (width[j]! > headWidth * 1.35) break; // the shoulders have started
+      if (neck < 0 || width[j]! < width[neck]!) neck = j;
+    }
+    const headBottom = neck > headRow ? neck : top + height * 0.42;
+    const headHeight = Math.max(2, headBottom - top);
+    const y = top + headHeight * 0.83;
+    return { x: mid[Math.round(y)] ?? n / 2, y, rx: Math.max(1.5, headWidth * 0.2), ry: Math.max(1, headHeight * 0.09) };
+  }
+
+  /** Read-only test marker: how many separate pieces the drawn person has, and how many enclosed holes. */
+  function maskShape(kept: Uint8Array, n: number) {
+    const seen = new Uint8Array(n * n);
+    const flood = (start: number, want: number) => {
+      const stack = [start];
+      seen[start] = 1;
+      let touchesEdge = false;
+      while (stack.length) {
+        const i = stack.pop()!;
+        const x = i % n, y = (i - x) / n;
+        if (x === 0 || y === 0 || x === n - 1 || y === n - 1) touchesEdge = true;
+        for (const j of [x > 0 ? i - 1 : -1, x < n - 1 ? i + 1 : -1, y > 0 ? i - n : -1, y < n - 1 ? i + n : -1]) {
+          if (j >= 0 && !seen[j] && kept[j] === want) {
+            seen[j] = 1;
+            stack.push(j);
+          }
+        }
+      }
+      return touchesEdge;
+    };
+    let parts = 0, holes = 0;
+    for (let i = 0; i < n * n; i++) {
+      if (seen[i]) continue;
+      if (kept[i]) {
+        parts++;
+        flood(i, 1);
+      } else if (!flood(i, 0)) holes++;
+    }
+    return { parts, holes };
+  }
+
+  function buildPhotoRelief(portrait: Portrait): Rig {
+    // The finest grid whose boxes (cells plus halo boxes on the rim) fit the budget.
+    let n = 128;
+    let grid = reliefCells(portrait, n);
+    while (n > 16 && grid.cells.length + grid.rimCount > RELIEF_CAP) {
+      n -= 2;
+      grid = reliefCells(portrait, n);
+    }
+    const { cells, rims } = grid;
+    const pitch = RELIEF_SIDE / n;
+    const mouth = findMouth(grid.kept, n);
+
+    // Depth from brightness, stretched over the subject's own range so dim and bright photos both get relief.
+    const sorted = cells.map((c) => c.lum).sort((a, b) => a - b);
+    const lo = sorted[Math.floor(sorted.length * 0.05)] ?? 0;
+    const hi = sorted[Math.floor(sorted.length * 0.95)] ?? 1;
+    const span = Math.max(0.05, hi - lo);
+
+    const owned: { dispose: () => void }[] = [];
+    const shared = {
+      uW: { value: new THREE.Vector4(1, 0, 0, 0) },
+      uMouth: { value: 0 },
+      uAssemble: { value: reduceMotion ? 1 : 0 },
+    };
+    const material = (halo: boolean) => {
+      const m = new THREE.ShaderMaterial({
+        vertexShader: RELIEF_VERT,
+        fragmentShader: RELIEF_FRAG,
+        uniforms: {
+          uAccent,
+          uTime,
+          uMotion: { value: reduceMotion ? 0 : 1 },
+          uW: shared.uW,
+          uMouth: shared.uMouth,
+          uAssemble: shared.uAssemble,
+          uPitch: { value: pitch },
+          uHalo: { value: halo ? 1 : 0 },
+        },
+        // Both are drawn after the beam and particles. The face uses normal blending, so the scene's additive
+        // light cannot brighten the photo's colours.
+        transparent: true,
+        depthWrite: !halo,
+        blending: halo ? THREE.AdditiveBlending : THREE.NormalBlending,
+      });
+      owned.push(m);
+      return m;
+    };
+
+    let rnd = 0x51ed270b;
+    const rand = () => ((rnd = (Math.imul(rnd ^ (rnd >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0) / 4294967296);
+    // Each row's span of the outline, so the rounding follows the head, neck and shoulders.
+    const rowL = new Array<number>(n).fill(n), rowR = new Array<number>(n).fill(-1);
+    for (const c of cells) {
+      rowL[c.j] = Math.min(rowL[c.j]!, c.i);
+      rowR[c.j] = Math.max(rowR[c.j]!, c.i);
+    }
+    const placed = cells.map((c, k) => {
+      const x = (c.i + 0.5) * pitch - RELIEF_SIDE / 2;
+      const y = RELIEF_BOTTOM + RELIEF_SIDE - (c.j + 0.5) * pitch;
+      const t = Math.min(1, Math.max(0, (c.lum - lo) / span));
+      const mid = (rowL[c.j]! + rowR[c.j]!) / 2;
+      const half = Math.max(0.5, (rowR[c.j]! - rowL[c.j]!) / 2 + 0.5);
+      const u = Math.min(1, Math.abs(c.i - mid) / half);
+      // Rounder for a wide row, as a real chest is deeper than a neck, up to RELIEF_ROUND.
+      const round = Math.min(RELIEF_ROUND, half * pitch * 0.75) * Math.sqrt(1 - u * u);
+      const back = -0.04;
+      const front = back + 0.015 + round + t * RELIEF_TONE;
+      const dx = (c.i - mouth.x) / mouth.rx, dy = (c.j - mouth.y) / mouth.ry;
+      const m = Math.max(0, 1 - (dx * dx + dy * dy));
+      return {
+        c, x, y, z: (front + back) / 2,
+        depth: Math.max(pitch * 0.6, front - back),
+        rim: rims[k]!,
+        seed: rand(),
+        mouth: [m * m * (3 - 2 * m), Math.max(-1, Math.min(1, dy))] as [number, number],
+      };
+    });
+
+    const makeMesh = (list: typeof placed, halo: boolean) => {
+      const g = new THREE.BoxGeometry(1, 1, 1);
+      const colors = new Float32Array(list.length * 3);
+      const info = new Float32Array(list.length * 4);
+      const mouths = new Float32Array(list.length * 2);
+      const mesh = new THREE.InstancedMesh(g, material(halo), list.length);
+      const mtx = new THREE.Matrix4();
+      const pos = new THREE.Vector3();
+      const scale = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      list.forEach((v, i) => {
+        if (halo) {
+          // Flat and behind the relief, so it only shows around the outline.
+          pos.set(v.x, v.y, -0.06);
+          scale.set(pitch * 2.6, pitch * 2.6, pitch * 0.3);
+        } else {
+          pos.set(v.x, v.y, v.z);
+          scale.set(pitch * RELIEF_OVERLAP, pitch * RELIEF_OVERLAP, v.depth);
+        }
+        mesh.setMatrixAt(i, mtx.compose(pos, quat, scale));
+        colors.set([v.c.r, v.c.g, v.c.b], i * 3);
+        info.set([v.rim ? 1 : 0, v.seed, (v.y - RELIEF_BOTTOM) / RELIEF_SIDE, 0], i * 4);
+        mouths.set(halo ? [0, 0] : v.mouth, i * 2);
+      });
+      g.setAttribute("aColor", new THREE.InstancedBufferAttribute(colors, 3));
+      g.setAttribute("aInfo", new THREE.InstancedBufferAttribute(info, 4));
+      g.setAttribute("aMouth", new THREE.InstancedBufferAttribute(mouths, 2));
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = halo ? 9 : 10;
+      owned.push(g);
+      return mesh;
+    };
+
+    const root = new THREE.Group();
+    root.position.y = BUST_Y;
+    root.scale.setScalar(BUST_SCALE);
+    const body = new THREE.Group();
+    root.add(body);
+    const haloBoxes = placed.filter((v) => v.rim);
+    body.add(makeMesh(haloBoxes, true));
+    body.add(makeMesh(placed, false));
+    root.userData.voxels = placed.length + haloBoxes.length;
+    root.userData.grid = n;
+    root.userData.mouthCells = placed.filter((v) => v.mouth[0] > 0.05).length;
+    Object.assign(root.userData, maskShape(grid.kept, n));
+
+    const weights = [1, 0, 0, 0];
+    const order: HoloMode[] = ["idle", "listening", "thinking", "speaking"];
+    return {
+      root,
+      update(st) {
+        const motion = reduceMotion ? 0 : 1;
+        // A relief reads only from the front, so it turns a little toward the viewer instead of fully.
+        body.rotation.y = ease(body.rotation.y, st.yaw * 0.35, 3, st.dt);
+        body.rotation.z = ease(body.rotation.z, st.hz * 0.4 * motion, 3, st.dt);
+        root.position.y = BUST_Y + Math.sin(st.t * 0.9) * 0.018 * motion;
+        order.forEach((m, i) => (weights[i] = ease(weights[i]!, m === st.mode ? 1 : 0, 4, st.dt)));
+        shared.uW.value.set(weights[0]!, weights[1]!, weights[2]!, weights[3]!);
+        // mouthOpen is 0 outside responding, so the mouth rests when the state returns to idle.
+        shared.uMouth.value = st.mouthOpen;
         shared.uAssemble.value = Math.min(1, shared.uAssemble.value + st.dt / 0.8);
       },
       dispose() {
@@ -914,10 +1237,14 @@ export function createHoloScene(
 
   function setAvatar(avatar: AvatarConfig, portrait?: Portrait | null) {
     const token = ++loadToken;
-    mount(buildFigure(avatar, portrait));
+    mount(avatar.style === "custom" && portrait ? buildPhotoRelief(portrait) : buildFigure(avatar));
     // Read-only markers for tests and debugging: which body is drawn and from how many boxes.
     renderer.domElement.dataset.avatar = avatar.id;
     renderer.domElement.dataset.voxels = String(rig?.root.userData.voxels ?? 0);
+    renderer.domElement.dataset.grid = String(rig?.root.userData.grid ?? "");
+    renderer.domElement.dataset.mouth = String(rig?.root.userData.mouthCells ?? "");
+    renderer.domElement.dataset.parts = String(rig?.root.userData.parts ?? "");
+    renderer.domElement.dataset.holes = String(rig?.root.userData.holes ?? "");
     onAvatarStatus?.({ id: avatar.id, kind: "builtin" });
     if (!avatar.modelUrl) return; // the custom body never loads a model
     fetch(avatar.modelUrl, { method: "HEAD" })
@@ -1112,6 +1439,7 @@ export function createHoloScene(
     setPalette(states) {
       modeColors = toColors(states);
       targetColor.copy(modeColors[mode]);
+      uAccent.value.copy(modeColors.speaking);
     },
     setAvatar,
     pulseWord() {

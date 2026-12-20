@@ -36,7 +36,7 @@ type Props = {
   /** The persona's palette: its state colours tint the hologram and the status dot. */
   palette: PersonaPalette;
   onAvatarChange: (id: AvatarId) => void;
-  /** The custom body from the user's photo: its luminance grid once one is stored, and the upload state. */
+  /** The custom body from the user's photo: its colour grid once one is stored, and the upload state. */
   custom: {
     portrait: Portrait | null;
     busy: boolean;
@@ -182,7 +182,7 @@ export const HologramAssistant = forwardRef<HologramHandle, Props>(function Holo
       <div
         role="radiogroup"
         aria-label="Hologram body"
-        className="grid shrink-0 grid-cols-2 gap-1 border-t border-white/10 bg-black/60 p-1 @md:absolute @md:left-3 @md:top-14 @md:grid-cols-3 @4xl:grid-cols-5 @md:rounded-md @md:border @md:bg-black/50 @md:backdrop-blur @2xl:left-auto @2xl:right-3 @2xl:top-3"
+        className="grid shrink-0 grid-cols-2 gap-1 border-t border-white/10 bg-black/60 p-1 @md:absolute @md:left-3 @md:top-14 @md:flex @md:max-w-[calc(100%-1.5rem)] @md:flex-wrap @md:rounded-md @md:border @md:bg-black/50 @md:backdrop-blur @2xl:left-auto @2xl:right-3 @2xl:top-3 @2xl:max-w-[calc(100%-15rem)] @2xl:justify-end"
       >
         {AVATARS.map((a) => {
           const on = a.id === avatar.id;
