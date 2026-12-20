@@ -29,6 +29,11 @@ try {
   });
   const page = await context.newPage();
   const button = name => page.getByRole("button", { name, exact: true });
+  // Enter is ignored until the thread has loaded, so wait for Send to be enabled as a person would.
+  const sendFrom = async tab => {
+    await tab.locator('button[type="submit"]:enabled', { hasText: "Send" }).waitFor();
+    await tab.locator("#composer").press("Enter");
+  };
   await page.goto(origin + "/register");
   await page.locator("[name=displayName]").fill("Demo Tester");
   const email = randomUUID() + "@example.test";
@@ -44,7 +49,7 @@ try {
   for (const name of ["Hang Tuah", "Hang Jebat", "Hang Lekir"]) {
     await page.getByRole("radio", { name, exact: true }).click();
     await composer.fill("Hello " + name);
-    await composer.press("Enter");
+    await sendFrom(page);
     await page.getByText(new RegExp("^\\[MOCK\\].*Hello " + name)).waitFor();
     await page.waitForFunction(() => !document.querySelector('[aria-label="Assistant"] button:disabled'));
   }
@@ -60,7 +65,7 @@ try {
   await page.getByText("3 / 20", { exact: true }).waitFor();
   await page.goto(threadUrl);
   await composer.fill("Recovery check #mock-slow");
-  await composer.press("Enter");
+  await sendFrom(page);
   await page.getByText(/^\[MOCK\]/).nth(3).waitFor();
   await page.goto(origin + "/history");
   await page.goto(threadUrl);
@@ -79,7 +84,9 @@ try {
   await page.getByText("Smoke history", { exact: true }).last().waitFor();
   await button("Archive").click();
   await page.getByRole("main").getByText("No conversations yet.").waitFor();
-  await page.setViewportSize({ width: 1360, height: 900 });
+  // The journey above covers the hologram. Recovery does not need it, and software WebGL starves a CI runner.
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.evaluate(() => localStorage.setItem("myai.hologram.open", "false"));
   // Each recovery case starts from its own page load and is reported separately.
   const failures = [];
   async function check(name, run) {
@@ -112,12 +119,12 @@ try {
   await check("a new briefing is independent of an answer still being written", async () => {
     await page.goto(origin + "/chat");
     await composer.fill("Background question #mock-slow");
-    await composer.press("Enter");
+    await sendFrom(page);
     await page.getByText(/^\[MOCK\]/).waitFor();
     await page.getByRole("link", { name: "+ New briefing" }).first().click();
     await page.waitForURL(url => url.pathname === "/chat");
     await composer.fill("Independent question");
-    await composer.press("Enter");
+    await sendFrom(page);
     await page.getByText(/^\[MOCK\].*Independent question/).waitFor();
     const current = page.url();
     await delay(12000); // outlasts the slow answer and two recovery polls
@@ -128,23 +135,24 @@ try {
   await check("a second tab keeps its text while the first tab's answer is pending", async () => {
     await page.goto(origin + "/chat");
     await composer.fill("Shared thread");
-    await composer.press("Enter");
+    await sendFrom(page);
     await page.getByText(/^\[MOCK\].*Shared thread/).waitFor();
     const tab = await context.newPage();
+    await tab.setViewportSize({ width: 900, height: 900 });
     const tabComposer = tab.locator("#composer");
     await tab.goto(page.url());
     await tab.getByText(/^\[MOCK\].*Shared thread/).waitFor();
     const before = await readChats();
     await tabComposer.fill("Second tab question"); // ready first, so only the key press races the answer
     await composer.fill("First tab #mock-slow");
-    await composer.press("Enter");
+    await sendFrom(page);
     await page.getByText(/^\[MOCK\]/).nth(1).waitFor();
-    await tabComposer.press("Enter");
+    await sendFrom(tab);
     assert.equal(await tabComposer.inputValue(), "Second tab question");
     await tab.getByText(/Waiting for confirmation/).waitFor();
     await tab.getByText(/^\[MOCK\].*First tab/).waitFor();
     assert.equal(await tabComposer.inputValue(), "Second tab question", "recovery keeps the unsent text");
-    await tabComposer.press("Enter");
+    await sendFrom(tab);
     await tab.getByText(/^\[MOCK\].*Second tab question/).waitFor();
     assert.equal(await readChats(), before + 2);
     await tab.close();
@@ -155,7 +163,7 @@ try {
     await writeChats(20);
     await page.goto(origin + "/chat");
     await composer.fill("Over the limit");
-    await composer.press("Enter");
+    await sendFrom(page);
     await page.getByText(/reached today.s question limit/).waitFor();
     await button("Try again").waitFor(); // rendered only when no request is pending
     assert.equal(await waiting.count(), 0);
@@ -171,7 +179,7 @@ try {
     await page.goto(origin + "/chat");
     const question = "Refund me #mock-http-429";
     await composer.fill(question);
-    await composer.press("Enter");
+    await sendFrom(page);
     await page.waitForURL(/\/chat\/.+/);
     await button("Try again").waitFor();
     await page.reload();
