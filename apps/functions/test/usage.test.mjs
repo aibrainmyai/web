@@ -42,7 +42,8 @@ import { nanoCost } from "../lib/core/repositories/usage.js";
 import { upperBound } from "../lib/core/repositories/budget.js";
 
 test("only verified bounds permit paid dispatch, cache and reasoning are subsets", () => {
-  for (const model of MODELS) assert.equal(upperBound(model), null);
+  // Only the priced Groq development route has a bound: 131,072 tokens in at $0.33 plus 8,192 out at $0.71 per million.
+  for (const model of MODELS) assert.equal(upperBound(model), model.key === "groq:openai/gpt-oss-120b" ? 49070080 : null, model.key);
   const model = { provider: "openai", capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
     pricing: { inputPerMTok: 2, outputPerMTok: 3, cachedInputPerMTok: 1, source: "fixture", checkedOn: "fixture" } };
   assert.equal(upperBound(model), 44576000);

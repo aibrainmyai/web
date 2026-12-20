@@ -20,9 +20,16 @@ const EMU = { GCLOUD_PROJECT: "demo-myai", FUNCTIONS_EMULATOR: "true" };
 const KEYS = { groq: " gsk_test ", openai: "sk-test" };
 
 test("registry: no invented pricing or capabilities; no Anthropic or xAI models yet", () => {
+  const source = "https://console.groq.com/docs/model/openai/gpt-oss-120b";
   for (const m of MODELS) {
-    assert.equal(m.pricing, null, m.key);
-    assert.equal(m.capabilities, null, m.key);
+    if (m.key === DEFAULT_MODELS.groq) {
+      // Figures as printed on Groq's model card, checked 20 Dec 2026.
+      assert.deepEqual(m.pricing, { inputPerMTok: 0.33, cachedInputPerMTok: 0.17, outputPerMTok: 0.71, source, checkedOn: "2026-12-20" });
+      assert.deepEqual(m.capabilities, { contextTokens: 131072, maxOutputTokens: 65536, source, checkedOn: "2026-12-20" });
+    } else {
+      assert.equal(m.pricing, null, m.key);
+      assert.equal(m.capabilities, null, m.key);
+    }
     assert.equal(m.key, `${m.provider}:${m.modelId}`);
   }
   assert.equal(MODELS.filter((m) => m.provider === "anthropic" || m.provider === "xai").length, 0);

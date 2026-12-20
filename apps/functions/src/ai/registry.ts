@@ -47,8 +47,20 @@ export const MODELS: readonly ModelEntry[] = [
     status: "verified",
     devOnly: true,
     verification: "Streamed answers through askAssistant in the Firebase emulator, 13 Dec 2026 (development key).",
-    pricing: null,
-    capabilities: null,
+    // Groq's model card and models table agreed on 20 Dec 2026; groq.com/pricing did not list the model that day.
+    pricing: {
+      inputPerMTok: 0.33,
+      cachedInputPerMTok: 0.17,
+      outputPerMTok: 0.71,
+      source: "https://console.groq.com/docs/model/openai/gpt-oss-120b",
+      checkedOn: "2026-12-20",
+    },
+    capabilities: {
+      contextTokens: 131072,
+      maxOutputTokens: 65536,
+      source: "https://console.groq.com/docs/model/openai/gpt-oss-120b",
+      checkedOn: "2026-12-20",
+    },
     notes: "Default route on development projects only. Picked from GET https://api.groq.com/openai/v1/models on 6 Dec 2026.",
   }),
   entry({
