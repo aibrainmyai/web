@@ -8,7 +8,7 @@ Status labels used below: **Implemented** (code and automated tests), **Mock-tes
 | Provider | API | Status | Models in the registry |
 |---|---|---|---|
 | OpenAI | Chat Completions, streamed | Implemented, not live-tested in Milestone 2 | `gpt-5.4-nano` (unverified production candidate), `gpt-6-luna` (unverified, unassigned) |
-| Groq | OpenAI-compatible Chat Completions, streamed | Implemented; live-tested on the emulator 13 Dec 2026 | `openai/gpt-oss-120b` (verified, **development only**) |
+| Groq | OpenAI-compatible Chat Completions, streamed | Implemented; live-tested on the emulator 13 Dec 2026 | `openai/gpt-oss-120b` (verified, **development only**; priced from Groq's model card, 20 Dec 2026) |
 | Anthropic | Messages API via `@anthropic-ai/sdk` 1.20.0, streamed | Implemented, unit-tested with a fake client; no live call | none |
 | xAI | Responses API, `store: false`, **not streamed** | Implemented, unit-tested with a fake transport; no live call | none |
 | Mock | local, no network | Implemented, mock-tested end to end | `mock` (emulator only) |
@@ -101,7 +101,7 @@ OpenAI's deprecations page (checked 14 Dec 2026) lists `gpt-5.4-nano` for shutdo
 
 ## Phase 1 spending and recovery
 
-Every real route requires verified pricing and capabilities. Only qualified compatible Chat Completions routes have a cost bound. All current rates remain unavailable. The server-only spending/service record holds enabled, ceiling, spent, held, perMinute and maxConcurrent. Amounts use integer nano-USD, and the cumulative ceiling includes unresolved liabilities from prior days. Set enabled false to stop further paid admission. Never reset held or spent for a date change. No production figures have been selected.
+Every real route requires verified pricing and capabilities. Only qualified compatible Chat Completions routes have a cost bound. The only priced model is the development route `groq:openai/gpt-oss-120b`: $0.33 input, $0.17 cached input, $0.71 output per million tokens, 131,072 context and 65,536 max output tokens, as printed on [Groq's model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) on 20 Dec 2026. Its worst-case hold is about $0.049 per request (full context in, 8,192 out). Groq's usage report gives no cached-token count, so every input token is billed at the full input price; a reported count is used, and an invalid one leaves the cost unknown. Every OpenAI rate remains unavailable. The server-only spending/service record holds enabled, ceiling, spent, held, perMinute and maxConcurrent. Amounts use integer nano-USD, and the cumulative ceiling includes unresolved liabilities from prior days. Set enabled false to stop further paid admission. Never reset held or spent for a date change. No production figures have been selected.
 
 Each intentional generation gets a server-issued request ID. The 24-hour admission/replay window uses server time. Unknown and expired identities fail closed. Retain dispatching operations through recovery and exclude them from automated purges. Only a new user action may start another attempt. For uncertain charges reconcile provider_charges by operation ID with approved provider records using the admin-only reconcileCharge helper. The original daily ledger retains the uncertainty of the contemporaneous measurement. Do not use a missing usage report as evidence of zero cost.
 

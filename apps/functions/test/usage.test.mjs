@@ -6,10 +6,23 @@ import { costFor, usageModelKey } from "../lib/core/repositories/usage.js";
 import { MODELS, MOCK_MODEL } from "../lib/ai/registry.js";
 
 test("cost is null without verified pricing, never 0", () => {
-  for (const m of [...MODELS, MOCK_MODEL]) {
+  for (const m of [...MODELS, MOCK_MODEL].filter((m) => m.pricing === null)) {
     assert.equal(costFor(m, 1000, 500), null, m.key);
     assert.equal(costFor(m, 0, 0), null, m.key);
   }
+});
+
+test("priced Groq route: no cached count reported bills every input token at the full input price", () => {
+  const groq = MODELS.find((m) => m.key === "groq:openai/gpt-oss-120b");
+  assert.equal(groq.pricing.cachedInputPerMTok, 0.17, "the published cached price stays recorded");
+  // The live 20 Dec 2026 answer: 340 tokens in, 157 out, no cached count in Groq's usage report.
+  assert.equal(nanoCost(groq, { tokensIn: 340, tokensOut: 157 }), 340 * 330 + 157 * 710);
+  assert.equal(nanoCost(groq, { tokensIn: 340, tokensOut: 157, reasoning: 34 }), 223670);
+  assert.equal(costFor(groq, 340, 157), 0.00022367);
+  // A reported count is still used, and an invalid one is still unknown.
+  assert.equal(nanoCost(groq, { tokensIn: 340, cachedInput: 100, tokensOut: 157 }), 240 * 330 + 100 * 170 + 157 * 710);
+  assert.equal(nanoCost(groq, { tokensIn: 340, cachedInput: 341, tokensOut: 157 }), null);
+  assert.equal(nanoCost(groq, { tokensIn: 340, cachedInput: -1, tokensOut: 157 }), null);
 });
 
 test("cost is computed only from pricing that is present", () => {
@@ -42,13 +55,14 @@ import { nanoCost } from "../lib/core/repositories/usage.js";
 import { upperBound } from "../lib/core/repositories/budget.js";
 
 test("only verified bounds permit paid dispatch, cache and reasoning are subsets", () => {
-  for (const model of MODELS) assert.equal(upperBound(model), null);
+  // Only the priced Groq development route has a bound: 131,072 tokens in at $0.33 plus 8,192 out at $0.71 per million.
+  for (const model of MODELS) assert.equal(upperBound(model), model.key === "groq:openai/gpt-oss-120b" ? 49070080 : null, model.key);
   const model = { provider: "openai", capabilities: { contextTokens: 10000, maxOutputTokens: 8192 },
     pricing: { inputPerMTok: 2, outputPerMTok: 3, cachedInputPerMTok: 1, source: "fixture", checkedOn: "fixture" } };
   assert.equal(upperBound(model), 44576000);
   assert.equal(nanoCost(model, { tokensIn: 10, cachedInput: 4, tokensOut: 5, reasoning: 3 }), 31000);
   assert.equal(nanoCost(model, { tokensIn: 0, cachedInput: 0, tokensOut: 0 }), 0);
-  assert.equal(nanoCost(model, { tokensIn: 10, tokensOut: 0 }), null);
+  assert.equal(nanoCost(model, { tokensIn: 10, tokensOut: 0 }), 20000, "no cached count: all input at the full price");
   assert.equal(nanoCost(model, { tokensIn: null, tokensOut: 0 }), null);
 });
 

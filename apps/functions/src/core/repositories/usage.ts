@@ -47,7 +47,10 @@ export function nanoCost(model: UsageModel, meter: Meter): number | null {
   const { tokensIn, tokensOut } = meter;
   if (!price || !validCount(tokensIn) || !validCount(tokensOut)) return null;
   if (meter.reasoning !== undefined && (!validCount(meter.reasoning) || meter.reasoning > tokensOut)) return null;
-  const cached = price.cachedInputPerMTok === undefined ? 0 : meter.cachedInput;
+  // A provider that reports no cached-token count (Groq's Chat Completions usage, for one) is billed as if nothing was
+  // cached: every input token at the full input price. That can only overstate the charge. No count is invented, and
+  // a count that is reported but invalid still makes the cost unknown.
+  const cached = price.cachedInputPerMTok === undefined || meter.cachedInput === undefined ? 0 : meter.cachedInput;
   if (!validCount(cached) || cached > tokensIn) return null;
   const input = price.inputPerMTok * 1000;
   const output = price.outputPerMTok * 1000;
