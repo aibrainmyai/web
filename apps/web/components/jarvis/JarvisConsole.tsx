@@ -26,6 +26,8 @@ const HOLO_OPEN_KEY = "myai.hologram.open";
 const DESKTOP_QUERY = "(min-width: 1024px)";
 
 type Phase = "idle" | "thinking" | "streaming";
+/** A turn on screen. "refused": the AI provider's safety policy declined to answer. */
+type Turn = Omit<JarvisTurn, "status"> & { status?: JarvisTurn["status"] | "refused" };
 /** `userMessageId` is the saved question, so a retry answers it without saving it a second time. */
 type Failure = { message: string; offer?: PersonaId; question: string; userMessageId?: string };
 
@@ -40,12 +42,12 @@ function describeError(err: unknown): { message: string; details: AskAssistantEr
   return { message, details };
 }
 
-function toTurn(id: string, m: Message): JarvisTurn {
+function toTurn(id: string, m: Message): Turn {
   return {
     id,
     role: m.role === "user" ? "user" : "assistant",
     content: m.content,
-    status: m.status === "error" ? "error" : "complete",
+    status: m.status === "error" || m.status === "refused" ? m.status : "complete",
     persona: m.persona ?? null,
   };
 }
@@ -59,7 +61,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
   const pathname = usePathname();
   const [convId, setConvId] = useState<string | null>(initialId ?? null);
   const [load, setLoad] = useState<"ready" | "loading" | "missing" | "error">(initialId ? "loading" : "ready");
-  const [turns, setTurns] = useState<JarvisTurn[]>([]);
+  const [turns, setTurns] = useState<Turn[]>([]);
   const [phase, setPhase] = useState<Phase>("idle");
   const [listening, setListening] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
@@ -177,7 +179,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     setPhase("thinking");
     const controller = new AbortController();
     abort.current = controller;
-    const update = (fn: (t: JarvisTurn) => JarvisTurn) => setTurns((prev) => prev.map((t) => (t.id === replyId ? fn(t) : t)));
+    const update = (fn: (t: Turn) => Turn) => setTurns((prev) => prev.map((t) => (t.id === replyId ? fn(t) : t)));
     let received = "";
     let savedQuestionId = retryOf;
 
@@ -214,6 +216,12 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
       if (controller.signal.aborted) return;
       const { message, details } = describeError(err);
       if (details.conversationId) adopt(details.conversationId);
+      // A refusal is the provider's decision, not a failure: show it in the reply, keep none of the
+      // text that streamed before it (the server saved none), and offer no other persona.
+      if (details.outcome === "refused") {
+        update((t) => ({ ...t, content: "", status: "refused" }));
+        return;
+      }
       // Keep partial text and mark it failed, as the server saved it; drop an empty reply bubble.
       if (received) update((t) => ({ ...t, status: "error" }));
       else setTurns((prev) => prev.filter((t) => t.id !== replyId));
@@ -226,7 +234,7 @@ export function JarvisConsole({ firstName, conversationId: initialId }: { firstN
     }
   }
 
-  function toggleSpeak(turn: JarvisTurn) {
+  function toggleSpeak(turn: Turn) {
     if (speakingId === turn.id) {
       silence();
       setSpeakingId(null);

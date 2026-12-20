@@ -12,7 +12,8 @@ export type LanguageCode = "en" | "ms" | "zh" | "ta";
 export type ChatMode = "chat" | "write" | "learn" | "work";
 export type MessageRole = "user" | "assistant" | "system";
 /** "error" marks a failed reply; it may hold the partial text that arrived before the failure. */
-export type MessageStatus = "streaming" | "complete" | "stopped" | "error";
+/** "refused": the AI provider's safety policy declined to answer (content is empty). */
+export type MessageStatus = "streaming" | "complete" | "stopped" | "error" | "refused";
 
 export const LANGUAGES: Record<LanguageCode, string> = {
   en: "English",
@@ -61,6 +62,8 @@ export interface Message {
   tokensIn: number;
   tokensOut: number;
   status: MessageStatus;
+  /** Only on status "refused": the provider's refusal category, or null when it gave none. */
+  refusalCategory?: string | null;
   parentId: string | null;
   rating: -1 | 0 | 1;
   createdAt: TimestampLike;
@@ -91,7 +94,24 @@ export interface UsageRecord {
   searches: number;
   tokensIn: number;
   tokensOut: number;
-  costUsd: number;
+  /**
+   * USD from verified pricing only. null = unavailable (some usage that day has no verified pricing).
+   * Records from before Milestone 2 hold 0 because cost was not computed then.
+   */
+  costUsd: number | null;
+  /** Per model, keyed "<provider>__<model id with unsafe characters as _>". Absent before Milestone 2. */
+  byModel?: Record<string, UsageByModel>;
+}
+
+export interface UsageByModel {
+  provider: string;
+  modelId: string;
+  /** Provider calls, including failed ones. */
+  requests: number;
+  tokensIn: number;
+  tokensOut: number;
+  /** null when the model has no verified pricing. */
+  costUsd: number | null;
 }
 
 /** system_settings/public */

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui";
 type Props = {
   role: JarvisRole | "user" | "assistant";
   content: string;
+  /** "refused": the AI provider's safety policy declined to answer. */
   status?: string;
   /** Persona name shown above an assistant reply. */
   name?: string;
@@ -56,6 +57,9 @@ export function JarvisMessage({ role, content, status, name = "MyAI", nameColor,
             <p className="mt-2 text-xs text-danger">{content ? "This reply failed before it finished." : "This reply failed."}</p>
           )}
           {status === "stopped" && <p className="mt-2 text-xs text-text-muted">Stopped.</p>}
+          {status === "refused" && (
+            <p className={`text-xs text-text-muted ${content ? "mt-2" : ""}`}>Declined by the AI provider&apos;s safety policy.</p>
+          )}
         </div>
       </div>
     </div>
