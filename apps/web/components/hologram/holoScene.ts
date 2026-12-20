@@ -737,14 +737,16 @@ export function createHoloScene(
   // Custom body: a front-view voxel relief of the user's photo ---------------------------------
   // One box per kept cell of the photo's centre square, in the photo's own colours. Brightness gives depth
   // (brighter sits forward); the background was removed when the photo was read (lib/customBody.ts), so the
-  // boxes follow the person's outline. A faint rim in the persona's accent traces that outline and carries the
-  // state glows; the face itself is never tinted. While responding, the boxes where the mouth sits open and
-  // close with the lip-sync value.
+  // boxes follow the person's outline. Each row is rounded like a slice through a bust, following the outline,
+  // so head and shoulders have volume. The persona's accent is only a faint glow behind the outer silhouette,
+  // carrying the state glows; every box keeps the photo's colour. While responding or while Speak plays, the
+  // boxes where the mouth sits open and close with the lip-sync value.
   const RELIEF_CAP = compact ? 1000 : 2500;
   const RELIEF_SIDE = 0.74; // width and height of the square, in bust space
   const RELIEF_BOTTOM = 0.03;
-  const RELIEF_DEPTH = 0.085; // brightest cell sits this far in front of the darkest
-  const RELIEF_OVERLAP = 1.14; // boxes are a little wider than their cell, so the grid lines close up
+  const RELIEF_TONE = 0.03; // brightest cell sits this far in front of the darkest, on top of the bust's rounding
+  const RELIEF_ROUND = 0.11; // most a row's middle stands in front of its edges
+  const RELIEF_OVERLAP = 1.3; // boxes are wider than their cell, so the person reads as one surface
 
   const RELIEF_VERT = /* glsl */ `
     attribute vec3 aColor;  // the photo's colour, 0..1
@@ -763,8 +765,11 @@ export function createHoloScene(
     varying float vShade;
     varying float vMouthDark;
     varying float vA;
+    varying float vFacing;
     void main() {
       vec3 center = vec3(instanceMatrix[3]);
+      // How squarely the relief faces the camera: the flat glow behind it fades when seen edge-on.
+      vFacing = abs(normalize((modelViewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz).z);
       vec3 local = mat3(instanceMatrix) * position;
       float t = uTime * uMotion;
       float seed = aInfo.y;
@@ -779,9 +784,9 @@ export function createHoloScene(
 
       // The mouth: lips part (top up, bottom down) and the middle sinks back and darkens.
       float open = aMouth.x * uMouth;
-      center.y -= aMouth.y * open * uPitch * 1.6 * uMotion;
-      center.z -= (1.0 - abs(aMouth.y)) * open * uPitch * 1.5 * uMotion;
-      vMouthDark = (1.0 - abs(aMouth.y)) * open;
+      center.y -= aMouth.y * open * uPitch * 3.0 * uMotion;
+      center.z -= (1.0 - abs(aMouth.y)) * open * uPitch * 2.5 * uMotion;
+      vMouthDark = (1.0 - 0.6 * abs(aMouth.y)) * open;
 
       // On a body change the boxes drift in from in front and grow to size.
       float a = clamp(uAssemble * 1.7 - seed * 0.7, 0.0, 1.0);
@@ -789,7 +794,7 @@ export function createHoloScene(
       vec3 from = center + vec3(0.0, (seed - 0.5) * 0.3, 0.35);
       vec3 pos = mix(from, center, a) + local * a;
 
-      vColor = aColor;
+      vColor = min(aColor, vec3(0.94)); // a highlight stays its own colour, never pure white
       vRim = aInfo.x;
       vA = a;
       // Front faces at full colour, sides a little darker: never above 1, so colours cannot wash out.
@@ -807,15 +812,16 @@ export function createHoloScene(
     varying float vShade;
     varying float vMouthDark;
     varying float vA;
+    varying float vFacing;
     void main() {
       vec3 rim = uAccent * clamp(0.7 + 0.3 * vGlow, 0.0, 1.0);
       if (uHalo > 0.5) {
-        gl_FragColor = vec4(rim * 0.22 * vA, 1.0);
+        gl_FragColor = vec4(rim * 0.3 * vA * vFacing * vFacing, 1.0);
         return;
       }
-      vec3 photo = vColor * vShade * (1.0 - 0.75 * clamp(vMouthDark, 0.0, 1.0));
-      vec3 col = mix(photo, rim, vRim * 0.55);
-      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      // The open mouth shows as a dark gap; nothing else changes the photo's colour.
+      vec3 photo = mix(vColor * vShade, vec3(0.12, 0.03, 0.03), 0.85 * clamp(vMouthDark * 1.4, 0.0, 1.0));
+      gl_FragColor = vec4(clamp(photo, 0.0, 0.94), 1.0);
     }
   `;
 
@@ -885,6 +891,37 @@ export function createHoloScene(
     return { x: mid[Math.round(y)] ?? n / 2, y, rx: Math.max(1.5, headWidth * 0.2), ry: Math.max(1, headHeight * 0.09) };
   }
 
+  /** Read-only test marker: how many separate pieces the drawn person has, and how many enclosed holes. */
+  function maskShape(kept: Uint8Array, n: number) {
+    const seen = new Uint8Array(n * n);
+    const flood = (start: number, want: number) => {
+      const stack = [start];
+      seen[start] = 1;
+      let touchesEdge = false;
+      while (stack.length) {
+        const i = stack.pop()!;
+        const x = i % n, y = (i - x) / n;
+        if (x === 0 || y === 0 || x === n - 1 || y === n - 1) touchesEdge = true;
+        for (const j of [x > 0 ? i - 1 : -1, x < n - 1 ? i + 1 : -1, y > 0 ? i - n : -1, y < n - 1 ? i + n : -1]) {
+          if (j >= 0 && !seen[j] && kept[j] === want) {
+            seen[j] = 1;
+            stack.push(j);
+          }
+        }
+      }
+      return touchesEdge;
+    };
+    let parts = 0, holes = 0;
+    for (let i = 0; i < n * n; i++) {
+      if (seen[i]) continue;
+      if (kept[i]) {
+        parts++;
+        flood(i, 1);
+      } else if (!flood(i, 0)) holes++;
+    }
+    return { parts, holes };
+  }
+
   function buildPhotoRelief(portrait: Portrait): Rig {
     // The finest grid whose boxes (cells plus halo boxes on the rim) fit the budget.
     let n = 128;
@@ -935,14 +972,23 @@ export function createHoloScene(
 
     let rnd = 0x51ed270b;
     const rand = () => ((rnd = (Math.imul(rnd ^ (rnd >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0) / 4294967296);
+    // Each row's span of the outline, so the rounding follows the head, neck and shoulders.
+    const rowL = new Array<number>(n).fill(n), rowR = new Array<number>(n).fill(-1);
+    for (const c of cells) {
+      rowL[c.j] = Math.min(rowL[c.j]!, c.i);
+      rowR[c.j] = Math.max(rowR[c.j]!, c.i);
+    }
     const placed = cells.map((c, k) => {
       const x = (c.i + 0.5) * pitch - RELIEF_SIDE / 2;
       const y = RELIEF_BOTTOM + RELIEF_SIDE - (c.j + 0.5) * pitch;
       const t = Math.min(1, Math.max(0, (c.lum - lo) / span));
-      // A gentle dome so the relief is rounder in the middle than at the sides.
-      const dome = 0.045 * (1 - Math.min(1, (x / (RELIEF_SIDE / 2)) ** 2));
+      const mid = (rowL[c.j]! + rowR[c.j]!) / 2;
+      const half = Math.max(0.5, (rowR[c.j]! - rowL[c.j]!) / 2 + 0.5);
+      const u = Math.min(1, Math.abs(c.i - mid) / half);
+      // Rounder for a wide row, as a real chest is deeper than a neck, up to RELIEF_ROUND.
+      const round = Math.min(RELIEF_ROUND, half * pitch * 0.75) * Math.sqrt(1 - u * u);
       const back = -0.04;
-      const front = back + 0.02 + t * RELIEF_DEPTH + dome;
+      const front = back + 0.015 + round + t * RELIEF_TONE;
       const dx = (c.i - mouth.x) / mouth.rx, dy = (c.j - mouth.y) / mouth.ry;
       const m = Math.max(0, 1 - (dx * dx + dy * dy));
       return {
@@ -968,7 +1014,7 @@ export function createHoloScene(
         if (halo) {
           // Flat and behind the relief, so it only shows around the outline.
           pos.set(v.x, v.y, -0.06);
-          scale.set(pitch * 2.2, pitch * 2.2, pitch * 0.3);
+          scale.set(pitch * 2.6, pitch * 2.6, pitch * 0.3);
         } else {
           pos.set(v.x, v.y, v.z);
           scale.set(pitch * RELIEF_OVERLAP, pitch * RELIEF_OVERLAP, v.depth);
@@ -999,6 +1045,7 @@ export function createHoloScene(
     root.userData.voxels = placed.length + haloBoxes.length;
     root.userData.grid = n;
     root.userData.mouthCells = placed.filter((v) => v.mouth[0] > 0.05).length;
+    Object.assign(root.userData, maskShape(grid.kept, n));
 
     const weights = [1, 0, 0, 0];
     const order: HoloMode[] = ["idle", "listening", "thinking", "speaking"];
@@ -1196,6 +1243,8 @@ export function createHoloScene(
     renderer.domElement.dataset.voxels = String(rig?.root.userData.voxels ?? 0);
     renderer.domElement.dataset.grid = String(rig?.root.userData.grid ?? "");
     renderer.domElement.dataset.mouth = String(rig?.root.userData.mouthCells ?? "");
+    renderer.domElement.dataset.parts = String(rig?.root.userData.parts ?? "");
+    renderer.domElement.dataset.holes = String(rig?.root.userData.holes ?? "");
     onAvatarStatus?.({ id: avatar.id, kind: "builtin" });
     if (!avatar.modelUrl) return; // the custom body never loads a model
     fetch(avatar.modelUrl, { method: "HEAD" })
